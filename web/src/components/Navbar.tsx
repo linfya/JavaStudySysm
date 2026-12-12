@@ -125,6 +125,7 @@ export function Navbar() {
   const isDark = theme === 'dark';
   const navLinks = [
     { name: 'AI 对话', path: '/chat' },
+    { name: '编排中心', path: '/agent/studio' },
     { name: '学习中心', path: '/study', hasDropdown: true },
     { name: '学习计划', path: '/study/plan' },
     { name: '练习题', path: '/study/exercise' },

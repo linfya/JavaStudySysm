@@ -2,6 +2,8 @@ package com.javastudysysm.agent.controller;
 
 import com.javastudysysm.agent.ai.model.ModelRouter;
 import com.javastudysysm.agent.ai.rag.KnowledgeRagService;
+import com.javastudysysm.agent.ai.sandbox.DockerJavaSandbox;
+import com.javastudysysm.agent.ai.sandbox.SandboxRunResult;
 import com.javastudysysm.agent.ai.trace.AgentTraceService;
 import com.javastudysysm.agent.dto.agent.AgentRunDetailResponse;
 import com.javastudysysm.agent.dto.agent.AgentRunSummaryResponse;
@@ -13,6 +15,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,6 +34,7 @@ public class AgentMonitorController {
     private final AgentTraceService agentTraceService;
     private final LearnerMasteryService learnerMasteryService;
     private final KnowledgeRagService knowledgeRagService;
+    private final DockerJavaSandbox dockerJavaSandbox;
     private final AuthService authService;
 
     /**
@@ -95,5 +99,27 @@ public class AgentMonitorController {
             @RequestParam("query") String query,
             @RequestParam(value = "topK", defaultValue = "4") int topK) {
         return ApiResponse.success(knowledgeRagService.search(query, topK));
+    }
+
+    /**
+     * 查询 Docker Java 代码安全沙箱实时状态。
+     */
+    @GetMapping("/sandbox/status")
+    public ApiResponse<DockerJavaSandbox.SandboxStatus> getSandboxStatus() {
+        return ApiResponse.success(dockerJavaSandbox.getStatus());
+    }
+
+    /**
+     * 在安全沙箱中编译并运行一段 Java 代码（供练习页「运行测试」使用）。
+     */
+    @PostMapping("/sandbox/run")
+    public ApiResponse<SandboxRunResult> runInSandbox(@RequestBody SandboxRunRequest request) {
+        return ApiResponse.success(dockerJavaSandbox.runJavaCode(
+                request == null ? null : request.code(),
+                request == null ? null : request.stdin()
+        ));
+    }
+
+    public record SandboxRunRequest(String code, String stdin) {
     }
 }

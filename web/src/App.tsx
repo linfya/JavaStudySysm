@@ -13,6 +13,7 @@ import Home from '@/pages/Home';
 import Login from '@/pages/Login';
 import Register from '@/pages/Register';
 import Chat from '@/pages/Chat';
+import AgentStudio from '@/pages/AgentStudio';
 import StudyDashboard from '@/pages/study/Dashboard';
 import StudyPlan from '@/pages/study/Plan';
 import KnowledgeBase from '@/pages/study/Knowledge';
@@ -35,6 +36,7 @@ export default function App() {
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Register />} />
             <Route path="/chat" element={<Chat />} />
+            <Route path="/agent/studio" element={<AgentStudio />} />
             
             <Route path="/study" element={<StudyDashboard />} />
             <Route path="/study/plan" element={<StudyPlan />} />

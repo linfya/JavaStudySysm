@@ -164,8 +164,31 @@ export interface ExerciseQuestion {
   hint?: string;
 }
 
+export interface SandboxRunResult {
+  executed: boolean;
+  executionMode: 'DOCKER' | 'LOCAL_PROCESS' | 'BLOCKED' | 'SKIPPED' | string;
+  compiled: boolean;
+  success: boolean;
+  timedOut: boolean;
+  exitCode: number;
+  mainClass?: string | null;
+  stdout: string;
+  stderr: string;
+  latencyMs: number;
+  summary: string;
+}
+
+export interface SandboxStatus {
+  enabled: boolean;
+  dockerAvailable: boolean;
+  localFallbackAllowed: boolean;
+  dockerImage: string;
+  message: string;
+}
+
 export interface ExerciseEvaluation {
   submissionId: number;
+  runId?: string | null;
   correct: boolean;
   score: number;
   summary: string;
@@ -173,6 +196,7 @@ export interface ExerciseEvaluation {
   referenceAnswerMarkdown?: string;
   addedToErrorBook?: boolean;
   errorBookItemId?: number;
+  sandboxResult?: SandboxRunResult | null;
 }
 
 export interface ErrorBookSummary {
@@ -836,4 +860,15 @@ export async function reindexKnowledgeBase() {
 
 export async function searchKnowledgeRag(query: string, topK = 4) {
   return request<RetrievedChunk[]>('/v1/agent/rag/search', {}, { query, topK });
+}
+
+export async function getSandboxStatus() {
+  return request<SandboxStatus>('/v1/agent/sandbox/status');
+}
+
+export async function runJavaInSandbox(payload: { code: string; stdin?: string }) {
+  return request<SandboxRunResult>('/v1/agent/sandbox/run', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }

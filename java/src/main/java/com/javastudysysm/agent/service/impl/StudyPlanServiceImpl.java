@@ -1,10 +1,7 @@
 package com.javastudysysm.agent.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.javastudysysm.agent.ai.core.TokenUsage;
-import com.javastudysysm.agent.ai.model.AgentRole;
-import com.javastudysysm.agent.ai.model.ModelRouter;
-import com.javastudysysm.agent.ai.trace.AgentTraceService;
+import com.javastudysysm.agent.ai.graph.StudyPlanGraph;
 import com.javastudysysm.agent.dto.study.StudyPlanDetailResponse;
 import com.javastudysysm.agent.dto.study.StudyPlanGenerateRequest;
 import com.javastudysysm.agent.dto.study.StudyPlanPhaseProgressUpdateRequest;
@@ -22,8 +19,6 @@ import com.javastudysysm.agent.mapper.StudyPlanTaskMapper;
 import com.javastudysysm.agent.service.StudyPlanService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.client.ResponseEntity;
-import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -45,8 +40,7 @@ public class StudyPlanServiceImpl implements StudyPlanService {
     private static final String STATUS_COMPLETED = "COMPLETED";
     private static final String STATUS_ARCHIVED = "ARCHIVED";
 
-    private final ModelRouter modelRouter;
-    private final AgentTraceService agentTraceService;
+    private final StudyPlanGraph studyPlanGraph;
     private final TransactionTemplate transactionTemplate;
     private final StudyPlanMapper studyPlanMapper;
     private final StudyPlanPhaseMapper studyPlanPhaseMapper;
@@ -70,17 +64,22 @@ public class StudyPlanServiceImpl implements StudyPlanService {
         String baseLevel = normalizeRequiredText(request.getBaseLevel(), "当前基础不能为空");
         String goal = normalizeRequiredText(request.getGoal(), "学习目标不能为空");
         int dailyHours = resolveDailyHours(request.getDailyHours());
-        // LLM 生成耗时较长，在事务外执行，避免长时间占用数据库连接
-        AiStudyPlanResult aiPlan = generatePlanByAi(userId, baseLevel, goal, dailyHours);
+        // 通过 Spring AI Alibaba StateGraph 并行聚合画像/错题/历史计划 → Planner 生成 → 自动校验重试（事务外执行）
+        StudyPlanGraph.StudyPlanGraphOutput graphOutput = studyPlanGraph.execute(
+                userId, baseLevel, goal, dailyHours, formatDailyHoursLabel(dailyHours)
+        );
+        StudyPlanGraph.AiStudyPlanDraft aiPlan = graphOutput.plan();
 
         Long planId = transactionTemplate.execute(status -> persistGeneratedPlan(userId, baseLevel, goal, dailyHours, aiPlan));
         if (planId == null) {
             throw new BusinessException("生成学习计划失败");
         }
-        return getPlanDetail(userId, planId);
+        StudyPlanDetailResponse detail = getPlanDetail(userId, planId);
+        detail.setRunId(graphOutput.runId());
+        return detail;
     }
 
-    private Long persistGeneratedPlan(Long userId, String baseLevel, String goal, int dailyHours, AiStudyPlanResult aiPlan) {
+    private Long persistGeneratedPlan(Long userId, String baseLevel, String goal, int dailyHours, StudyPlanGraph.AiStudyPlanDraft aiPlan) {
         LocalDateTime now = LocalDateTime.now();
 
         studyPlanMapper.update(null, new LambdaUpdateWrapper<StudyPlanEntity>()
@@ -109,7 +108,7 @@ public class StudyPlanServiceImpl implements StudyPlanService {
         }
 
         for (int i = 0; i < aiPlan.phases().size(); i++) {
-            AiStudyPlanPhase aiPhase = aiPlan.phases().get(i);
+            StudyPlanGraph.AiStudyPlanPhase aiPhase = aiPlan.phases().get(i);
             StudyPlanPhaseEntity phaseEntity = new StudyPlanPhaseEntity();
             phaseEntity.setPlanId(plan.getId());
             phaseEntity.setPhaseNo(i + 1);
@@ -403,143 +402,5 @@ public class StudyPlanServiceImpl implements StudyPlanService {
 
     private String buildSummary(String baseLevel, String goal, Integer dailyHours) {
         return "当前基础：" + baseLevel + "；目标：" + goal + "；建议每日投入 " + formatDailyHoursLabel(dailyHours) + "，按阶段完成任务并逐步推进。";
-    }
-
-    private AiStudyPlanResult generatePlanByAi(Long userId, String baseLevel, String goal, int dailyHours) {
-        String inputSummary = "基础：" + baseLevel + "；目标：" + goal + "；每日：" + formatDailyHoursLabel(dailyHours);
-        AgentTraceService.RunContext runContext = agentTraceService.startRun(
-                userId, null, AgentTraceService.WORKFLOW_STUDY_PLAN, inputSummary
-        );
-        ModelRouter.ResolvedModel resolved = modelRouter.resolve(AgentRole.PLANNER);
-        long stepStartMs = System.currentTimeMillis();
-        try {
-            ResponseEntity<ChatResponse, AiStudyPlanResult> responseEntity = resolved.taskClient().prompt()
-                    .system(buildStudyPlanSystemPrompt())
-                    .user(buildStudyPlanUserPrompt(baseLevel, goal, dailyHours))
-                    .call()
-                    .responseEntity(AiStudyPlanResult.class);
-            TokenUsage usage = TokenUsage.from(responseEntity.response());
-            AiStudyPlanResult validated = validateAiResult(responseEntity.entity(), goal, baseLevel, dailyHours);
-            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
-            agentTraceService.recordModelStep(
-                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_COMPLETED,
-                    inputSummary, validated.title() + "（" + validated.phases().size() + " 阶段）",
-                    Map.of("estimatedWeeks", validated.estimatedWeeks(), "phaseCount", validated.phases().size()),
-                    usage, latencyMs
-            );
-            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_COMPLETED, validated.title(), null);
-            return validated;
-        } catch (BusinessException ex) {
-            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
-            agentTraceService.recordModelStep(
-                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_FAILED,
-                    inputSummary, null, null, TokenUsage.ZERO, latencyMs
-            );
-            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_FAILED, null, ex.getMessage());
-            throw ex;
-        } catch (Exception ex) {
-            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
-            agentTraceService.recordModelStep(
-                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_FAILED,
-                    inputSummary, null, null, TokenUsage.ZERO, latencyMs
-            );
-            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_FAILED, null, ex.getMessage());
-            log.warn("AI 生成学习计划失败，baseLevel={}, goal={}", baseLevel, goal, ex);
-            throw new BusinessException("AI 生成学习计划失败，请稍后重试");
-        }
-    }
-
-    private String buildStudyPlanSystemPrompt() {
-        return "你是 Java 学习规划专家。请基于用户输入生成结构化学习计划，并且只能返回 JSON，不要输出 Markdown、解释、注释、代码块标记或额外文本。"
-                + "JSON 字段固定为：title、summary、estimatedWeeks、phases。"
-                + "phases 为数组，每个元素固定包含 title、description、tasks。"
-                + "tasks 必须是字符串数组，每个任务要具体、可执行、适合 Java 学习。"
-                + "要求阶段数为 3 到 5 个，每个阶段任务数为 3 到 5 个，全部使用中文。"
-                + "estimatedWeeks 必须是 4 到 24 的整数。";
-    }
-
-    private String buildStudyPlanUserPrompt(String baseLevel, String goal, int dailyHours) {
-        return "请为下面的用户生成详细学习计划 JSON：\n"
-                + "当前基础：" + baseLevel + "\n"
-                + "学习目标详情：" + goal + "\n"
-                + "每日可投入小时数：" + dailyHours + "\n"
-                + "dailyHoursLabel：" + formatDailyHoursLabel(dailyHours) + "\n\n"
-                + "返回格式示例：\n"
-                + "{\n"
-                + "  \"title\": \"30 天 Java Web 入门学习计划\",\n"
-                + "  \"summary\": \"先补齐语法和数据库基础，再完成 Spring Boot 接口开发入门。\",\n"
-                + "  \"estimatedWeeks\": 6,\n"
-                + "  \"phases\": [\n"
-                + "    {\n"
-                + "      \"title\": \"阶段标题\",\n"
-                + "      \"description\": \"阶段描述\",\n"
-                + "      \"tasks\": [\"任务1\", \"任务2\", \"任务3\"]\n"
-                + "    }\n"
-                + "  ]\n"
-                + "}\n\n"
-                + "注意：\n"
-                + "1. 仅返回合法 JSON。\n"
-                + "2. 不要使用 ```json 包裹。\n"
-                + "3. title、summary 必须贴合用户目标详情。\n"
-                + "4. 每个任务必须足够具体，能够直接执行。";
-    }
-
-    private AiStudyPlanResult validateAiResult(AiStudyPlanResult rawResult, String goal, String baseLevel, int dailyHours) {
-        if (rawResult == null) {
-            throw new BusinessException("AI 返回内容为空");
-        }
-
-        String title = StringUtils.hasText(rawResult.title()) ? rawResult.title().trim() : buildPlanTitle(goal);
-        String summary = StringUtils.hasText(rawResult.summary()) ? rawResult.summary().trim() : buildSummary(baseLevel, goal, dailyHours);
-        int estimatedWeeks = rawResult.estimatedWeeks() != null && rawResult.estimatedWeeks() > 0
-                ? rawResult.estimatedWeeks()
-                : resolveEstimatedWeeks(baseLevel, dailyHours);
-        if (estimatedWeeks < 4) {
-            estimatedWeeks = 4;
-        }
-        if (estimatedWeeks > 24) {
-            estimatedWeeks = 24;
-        }
-
-        List<AiStudyPlanPhase> phases = normalizeAiPhases(rawResult.phases());
-        if (phases.isEmpty()) {
-            throw new BusinessException("AI 返回的学习阶段为空");
-        }
-
-        return new AiStudyPlanResult(title, summary, estimatedWeeks, phases);
-    }
-
-    private List<AiStudyPlanPhase> normalizeAiPhases(List<AiStudyPlanPhase> phases) {
-        if (phases == null) {
-            return List.of();
-        }
-        return phases.stream()
-                .filter(Objects::nonNull)
-                .map(phase -> {
-                    String title = StringUtils.hasText(phase.title()) ? phase.title().trim() : null;
-                    String description = StringUtils.hasText(phase.description()) ? phase.description().trim() : "按阶段完成本阶段目标与任务。";
-                    List<String> tasks = phase.tasks() == null ? List.of() : phase.tasks().stream()
-                            .filter(StringUtils::hasText)
-                            .map(String::trim)
-                            .distinct()
-                            .toList();
-                    if (!StringUtils.hasText(title) || tasks.isEmpty()) {
-                        return null;
-                    }
-                    return new AiStudyPlanPhase(title, description, tasks);
-                })
-                .filter(Objects::nonNull)
-                .toList();
-    }
-
-    private record AiStudyPlanResult(String title,
-                                     String summary,
-                                     Integer estimatedWeeks,
-                                     List<AiStudyPlanPhase> phases) {
-    }
-
-    private record AiStudyPlanPhase(String title,
-                                    String description,
-                                    List<String> tasks) {
     }
 }

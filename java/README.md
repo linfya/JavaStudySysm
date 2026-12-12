@@ -13,6 +13,7 @@
 - `GET /api/v1/agent/runs` / `GET /api/v1/agent/runs/{runId}`：运行追踪与步骤回放
 - `GET /api/v1/agent/profile`：学习者知识点掌握度画像与遗忘曲线复习推荐
 - `GET /api/v1/agent/rag/status` / `POST /api/v1/agent/rag/reindex` / `GET /api/v1/agent/rag/search`：Redis Stack 向量 RAG 管理与语义检索
+- `GET /api/v1/agent/sandbox/status` / `POST /api/v1/agent/sandbox/run`：Docker Java 代码安全沙箱状态与试跑接口
 
 ## 启动项目
 

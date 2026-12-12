@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowRight, CheckCircle2, Code2, Copy, FileCode2, Play, RotateCcw, Sparkles, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Code2, Copy, FileCode2, Play, RotateCcw, Terminal, X, AlertTriangle, Loader2 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import { CustomSelect } from '@/components/CustomSelect';
 import {
@@ -8,10 +9,12 @@ import {
   getErrorMessage,
   getExerciseMeta,
   getNextExercise,
+  runJavaInSandbox,
   submitExercise,
   type ExerciseEvaluation,
   type ExerciseMeta,
   type ExerciseQuestion,
+  type SandboxRunResult,
 } from '@/lib/api';
 
 const DEFAULT_EDITOR_CODE = `public class Main {
@@ -33,7 +36,9 @@ export default function Exercise() {
   const [category, setCategory] = useState('');
   const [difficulty, setDifficulty] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
-  const [outputMessage, setOutputMessage] = useState('点击“运行预览”查看当前代码的静态预览结果。');
+  const [outputMessage, setOutputMessage] = useState('点击“沙箱运行”在安全隔离环境中真实编译并执行 Java 代码。');
+  const [sandboxResult, setSandboxResult] = useState<SandboxRunResult | null>(null);
+  const [isRunningSandbox, setIsRunningSandbox] = useState(false);
   const [isCopying, setIsCopying] = useState(false);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
 
@@ -87,7 +92,8 @@ export default function Exercise() {
     setIsQuestionLoading(true);
     setErrorMessage('');
     setEvaluation(null);
-    setOutputMessage('点击“运行预览”查看当前代码的静态预览结果。');
+    setSandboxResult(null);
+    setOutputMessage('点击“沙箱运行”在安全隔离环境中真实编译并执行 Java 代码。');
 
     try {
       const result = await getNextExercise({
@@ -138,6 +144,9 @@ export default function Exercise() {
     try {
       const result = await submitExercise(question.id, { answer: answer.trim() });
       setEvaluation(result);
+      if (result.sandboxResult) {
+        setSandboxResult(result.sandboxResult);
+      }
       setIsFeedbackOpen(true);
     } catch (error) {
       setErrorMessage(getErrorMessage(error, '提交批改失败'));
@@ -184,31 +193,24 @@ export default function Exercise() {
     setIsFeedbackOpen(false);
   };
 
-  const handleRunPreview = () => {
-    const hasMain = answer.includes('public static void main');
-    const hasClass = answer.includes('class ');
-    const printMatches = [...answer.matchAll(/System\.out\.println\((.*?)\);?/g)].map((item) => item[1]);
-
-    const previewLines = [];
-
-    if (printMatches.length > 0) {
-      previewLines.push('', '检测到的输出语句：');
-      printMatches.slice(0, 5).forEach((item, index) => {
-        previewLines.push(`${index + 1}. ${item}`);
-      });
-    } else {
-      previewLines.push('', '暂未检测到 `System.out.println(...)` 输出语句。');
+  const handleRunPreview = async () => {
+    if (!answer.trim() || isRunningSandbox) {
+      return;
     }
-
-    if (previewLines.length === 0) {
-      previewLines.push(
-        hasClass && hasMain
-          ? '代码结构检查通过，当前未检测到 `System.out.println(...)` 输出语句。'
-          : '当前未检测到可预览的输出内容，请补充类结构或输出语句后重试。',
-      );
+    setIsRunningSandbox(true);
+    setErrorMessage('');
+    setOutputMessage('正在安全沙箱中编译并运行 Java 代码...');
+    try {
+      const result = await runJavaInSandbox({ code: answer });
+      setSandboxResult(result);
+      setOutputMessage(result.summary);
+    } catch (error) {
+      const msg = getErrorMessage(error, '沙箱运行失败');
+      setOutputMessage(msg);
+      setErrorMessage(msg);
+    } finally {
+      setIsRunningSandbox(false);
     }
-
-    setOutputMessage(previewLines.join('\n'));
   };
 
   const handleCopyCode = async () => {
@@ -326,11 +328,12 @@ export default function Exercise() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={handleRunPreview}
-                    disabled={!question}
-                    className="px-3 h-9 rounded-[10px] bg-black/5 dark:bg-white/10 text-black dark:text-white text-[13px] font-ui flex items-center gap-1.5 hover:bg-black/10 dark:hover:bg-white/15 transition-colors disabled:opacity-60"
+                    onClick={() => void handleRunPreview()}
+                    disabled={!question || isRunningSandbox}
+                    className="px-3 h-9 rounded-[10px] bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300 text-[13px] font-ui flex items-center gap-1.5 hover:bg-emerald-500/20 transition-colors disabled:opacity-60"
                   >
-                    <Play className="w-4 h-4" /> 运行预览
+                    {isRunningSandbox ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+                    {isRunningSandbox ? '沙箱编译中...' : '沙箱运行'}
                   </button>
                   <button
                     type="button"
@@ -376,14 +379,58 @@ export default function Exercise() {
                 </div>
               </div>
 
-              <div className="flex flex-col bg-white/55 dark:bg-black/30">
-                <div className="p-4 border-b border-black/5 dark:border-white/10">
-                  <div className="flex items-center gap-2 text-black dark:text-white">
-                    <Sparkles className="w-4 h-4" />
-                    <span className="font-ui text-[14px] font-medium">运行预览</span>
+              <div className="flex flex-col bg-[#111318] text-white/90">
+                <div className="p-3.5 border-b border-white/10 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-emerald-400" />
+                    <span className="font-ui text-[13px] font-medium">Java 沙箱终端</span>
                   </div>
+                  {sandboxResult && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/10 text-white/75">
+                      {sandboxResult.executionMode === 'DOCKER' ? 'Docker 容器' : sandboxResult.executionMode === 'LOCAL_PROCESS' ? 'JDK 沙箱' : sandboxResult.executionMode}
+                    </span>
+                  )}
                 </div>
-                <pre className="flex-1 m-0 p-4 whitespace-pre-wrap break-words font-mono text-[12px] leading-5 text-gray-text dark:text-white/70 overflow-hidden">{outputMessage}</pre>
+
+                <div className="flex-1 p-4 space-y-3 font-mono text-[12px] leading-5 overflow-y-auto custom-scrollbar">
+                  {sandboxResult ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span
+                          className={
+                            sandboxResult.success
+                              ? 'px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300'
+                              : 'px-2 py-0.5 rounded bg-amber-500/20 text-amber-300'
+                          }
+                        >
+                          {sandboxResult.summary}
+                        </span>
+                        <span className="text-white/50">{sandboxResult.latencyMs}ms</span>
+                        <span className="text-white/50">exit={sandboxResult.exitCode}</span>
+                      </div>
+
+                      {sandboxResult.stdout && (
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wider text-emerald-400/80 mb-1">stdout</div>
+                          <pre className="m-0 whitespace-pre-wrap break-words rounded-[8px] bg-white/[0.05] p-2.5 text-emerald-200">{sandboxResult.stdout}</pre>
+                        </div>
+                      )}
+
+                      {sandboxResult.stderr && (
+                        <div>
+                          <div className="text-[10px] uppercase tracking-wider text-rose-400/85 mb-1">stderr</div>
+                          <pre className="m-0 whitespace-pre-wrap break-words rounded-[8px] bg-rose-500/10 border border-rose-500/20 p-2.5 text-rose-200">{sandboxResult.stderr}</pre>
+                        </div>
+                      )}
+
+                      {!sandboxResult.stdout && !sandboxResult.stderr && (
+                        <div className="text-white/50">（程序执行结束，无标准输出）</div>
+                      )}
+                    </>
+                  ) : (
+                    <pre className="m-0 whitespace-pre-wrap break-words text-white/60">{outputMessage}</pre>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -440,9 +487,45 @@ export default function Exercise() {
               </div>
 
               <div className="max-h-[calc(100vh-10rem)] overflow-y-auto px-5 py-4">
-                <div className="rounded-[16px] bg-black/[0.03] dark:bg-white/[0.04] px-4 py-3 text-[14px] text-gray-text dark:text-white/65">
-                  {evaluation.summary}
+                <div className="rounded-[16px] bg-black/[0.03] dark:bg-white/[0.04] px-4 py-3 text-[14px] text-gray-text dark:text-white/65 flex flex-wrap items-center justify-between gap-2">
+                  <span>{evaluation.summary}</span>
+                  {evaluation.runId && (
+                    <Link
+                      to="/agent/studio"
+                      className="text-[12px] font-ui text-indigo-600 dark:text-indigo-300 hover:underline shrink-0"
+                    >
+                      查看 GradingGraph 追踪 →
+                    </Link>
+                  )}
                 </div>
+
+                {evaluation.sandboxResult && evaluation.sandboxResult.executed && (
+                  <div className="mt-3 rounded-[14px] bg-[#111318] text-white/90 p-3.5 font-mono text-[12px] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[12px] font-ui">
+                        {evaluation.sandboxResult.success ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-400" />
+                        )}
+                        沙箱实测：{evaluation.sandboxResult.summary}
+                      </span>
+                      <span className="text-[11px] text-white/55">
+                        {evaluation.sandboxResult.executionMode} · {evaluation.sandboxResult.latencyMs}ms · exit={evaluation.sandboxResult.exitCode}
+                      </span>
+                    </div>
+                    {evaluation.sandboxResult.stdout && (
+                      <pre className="m-0 whitespace-pre-wrap break-words rounded bg-white/[0.06] p-2 text-emerald-200">
+                        {evaluation.sandboxResult.stdout}
+                      </pre>
+                    )}
+                    {evaluation.sandboxResult.stderr && (
+                      <pre className="m-0 whitespace-pre-wrap break-words rounded bg-rose-500/15 p-2 text-rose-200">
+                        {evaluation.sandboxResult.stderr}
+                      </pre>
+                    )}
+                  </div>
+                )}
 
                 <div className="mt-4 prose prose-sm dark:prose-invert max-w-none font-sans text-gray-text dark:text-white/72 prose-headings:font-display prose-headings:text-black dark:prose-headings:text-white prose-p:leading-relaxed prose-li:my-1 prose-ol:my-3 prose-ul:my-3 prose-pre:bg-[#1e1e1e] prose-pre:text-white prose-pre:rounded-[12px] prose-pre:p-4 prose-pre:overflow-x-auto prose-blockquote:border-l-4 prose-blockquote:border-[#5ae14c] prose-blockquote:pl-4 prose-blockquote:italic prose-table:block prose-table:overflow-x-auto prose-th:border prose-th:border-black/10 dark:prose-th:border-white/10 prose-td:border prose-td:border-black/10 dark:prose-td:border-white/10 prose-td:px-3 prose-td:py-2 prose-th:px-3 prose-th:py-2">
                   <ReactMarkdown>{evaluation.feedbackMarkdown}</ReactMarkdown>

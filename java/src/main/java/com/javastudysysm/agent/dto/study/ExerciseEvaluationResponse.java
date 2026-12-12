@@ -1,5 +1,6 @@
 package com.javastudysysm.agent.dto.study;
 
+import com.javastudysysm.agent.ai.sandbox.SandboxRunResult;
 import lombok.Builder;
 import lombok.Data;
 
@@ -8,6 +9,7 @@ import lombok.Data;
 public class ExerciseEvaluationResponse {
 
     private Long submissionId;
+    private String runId;
     private boolean correct;
     private Integer score;
     private String summary;
@@ -15,4 +17,5 @@ public class ExerciseEvaluationResponse {
     private String referenceAnswerMarkdown;
     private Boolean addedToErrorBook;
     private Long errorBookItemId;
+    private SandboxRunResult sandboxResult;
 }

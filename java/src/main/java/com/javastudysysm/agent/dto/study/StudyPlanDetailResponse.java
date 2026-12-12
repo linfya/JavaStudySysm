@@ -20,5 +20,6 @@ public class StudyPlanDetailResponse {
     private LocalDateTime generatedAt;
     private String status;
     private Integer currentPhaseNo;
+    private String runId;
     private List<StudyPlanPhaseResponse> phases;
 }

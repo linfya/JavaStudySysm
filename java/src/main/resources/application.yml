@@ -111,6 +111,14 @@ app:
     embedding-dimensions: ${APP_RAG_EMBEDDING_DIMENSIONS:1024}
     similarity-threshold: 0.45
     top-k: 4
+  sandbox:
+    enabled: ${APP_SANDBOX_ENABLED:true}
+    docker-bin: ${APP_SANDBOX_DOCKER_BIN:docker}
+    image: ${APP_SANDBOX_IMAGE:eclipse-temurin:21-jdk-alpine}
+    timeout-seconds: ${APP_SANDBOX_TIMEOUT_SECONDS:8}
+    memory-limit: 256m
+    cpu-limit: "0.5"
+    allow-local-fallback: ${APP_SANDBOX_ALLOW_LOCAL_FALLBACK:true}
   chat:
     max-history-messages: 20
     assistant-name: Java 学习智能体
