@@ -1,5 +1,6 @@
 package com.javastudysysm.agent.controller;
 
+import com.javastudysysm.agent.ai.core.AgentEvent;
 import com.javastudysysm.agent.dto.chat.ChatStreamRequest;
 import com.javastudysysm.agent.dto.common.ApiResponse;
 import com.javastudysysm.agent.dto.conversation.ConversationDetailResponse;
@@ -10,6 +11,7 @@ import com.javastudysysm.agent.service.NewChatService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
+import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -34,6 +36,18 @@ public class NewChatController {
     @PostMapping(value = "/new", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> newChat(@Valid @RequestBody ChatStreamRequest request) {
         return newChatService.newChat(request);
+    }
+
+    /**
+     * 结构化多 Agent SSE 事件流接口：携带 run_start / agent_start / token / agent_end / run_end 事件。
+     */
+    @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ServerSentEvent<AgentEvent>> streamChat(@Valid @RequestBody ChatStreamRequest request) {
+        return newChatService.streamChatEvents(request)
+                .map(event -> ServerSentEvent.<AgentEvent>builder()
+                        .event(event.type())
+                        .data(event)
+                        .build());
     }
 
     @GetMapping("/skills")

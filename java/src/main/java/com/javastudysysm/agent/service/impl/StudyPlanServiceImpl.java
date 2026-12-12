@@ -1,6 +1,10 @@
 package com.javastudysysm.agent.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.javastudysysm.agent.ai.core.TokenUsage;
+import com.javastudysysm.agent.ai.model.AgentRole;
+import com.javastudysysm.agent.ai.model.ModelRouter;
+import com.javastudysysm.agent.ai.trace.AgentTraceService;
 import com.javastudysysm.agent.dto.study.StudyPlanDetailResponse;
 import com.javastudysysm.agent.dto.study.StudyPlanGenerateRequest;
 import com.javastudysysm.agent.dto.study.StudyPlanPhaseProgressUpdateRequest;
@@ -18,8 +22,8 @@ import com.javastudysysm.agent.mapper.StudyPlanTaskMapper;
 import com.javastudysysm.agent.service.StudyPlanService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.ai.chat.client.ResponseEntity;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -41,8 +45,8 @@ public class StudyPlanServiceImpl implements StudyPlanService {
     private static final String STATUS_COMPLETED = "COMPLETED";
     private static final String STATUS_ARCHIVED = "ARCHIVED";
 
-    @Qualifier("qwenTaskClient")
-    private final ChatClient qwenTaskClient;
+    private final ModelRouter modelRouter;
+    private final AgentTraceService agentTraceService;
     private final TransactionTemplate transactionTemplate;
     private final StudyPlanMapper studyPlanMapper;
     private final StudyPlanPhaseMapper studyPlanPhaseMapper;
@@ -67,7 +71,7 @@ public class StudyPlanServiceImpl implements StudyPlanService {
         String goal = normalizeRequiredText(request.getGoal(), "学习目标不能为空");
         int dailyHours = resolveDailyHours(request.getDailyHours());
         // LLM 生成耗时较长，在事务外执行，避免长时间占用数据库连接
-        AiStudyPlanResult aiPlan = generatePlanByAi(baseLevel, goal, dailyHours);
+        AiStudyPlanResult aiPlan = generatePlanByAi(userId, baseLevel, goal, dailyHours);
 
         Long planId = transactionTemplate.execute(status -> persistGeneratedPlan(userId, baseLevel, goal, dailyHours, aiPlan));
         if (planId == null) {
@@ -401,17 +405,45 @@ public class StudyPlanServiceImpl implements StudyPlanService {
         return "当前基础：" + baseLevel + "；目标：" + goal + "；建议每日投入 " + formatDailyHoursLabel(dailyHours) + "，按阶段完成任务并逐步推进。";
     }
 
-    private AiStudyPlanResult generatePlanByAi(String baseLevel, String goal, int dailyHours) {
+    private AiStudyPlanResult generatePlanByAi(Long userId, String baseLevel, String goal, int dailyHours) {
+        String inputSummary = "基础：" + baseLevel + "；目标：" + goal + "；每日：" + formatDailyHoursLabel(dailyHours);
+        AgentTraceService.RunContext runContext = agentTraceService.startRun(
+                userId, null, AgentTraceService.WORKFLOW_STUDY_PLAN, inputSummary
+        );
+        ModelRouter.ResolvedModel resolved = modelRouter.resolve(AgentRole.PLANNER);
+        long stepStartMs = System.currentTimeMillis();
         try {
-            AiStudyPlanResult rawResult = qwenTaskClient.prompt()
+            ResponseEntity<ChatResponse, AiStudyPlanResult> responseEntity = resolved.taskClient().prompt()
                     .system(buildStudyPlanSystemPrompt())
                     .user(buildStudyPlanUserPrompt(baseLevel, goal, dailyHours))
                     .call()
-                    .entity(AiStudyPlanResult.class);
-            return validateAiResult(rawResult, goal, baseLevel, dailyHours);
+                    .responseEntity(AiStudyPlanResult.class);
+            TokenUsage usage = TokenUsage.from(responseEntity.response());
+            AiStudyPlanResult validated = validateAiResult(responseEntity.entity(), goal, baseLevel, dailyHours);
+            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
+            agentTraceService.recordModelStep(
+                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_COMPLETED,
+                    inputSummary, validated.title() + "（" + validated.phases().size() + " 阶段）",
+                    Map.of("estimatedWeeks", validated.estimatedWeeks(), "phaseCount", validated.phases().size()),
+                    usage, latencyMs
+            );
+            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_COMPLETED, validated.title(), null);
+            return validated;
         } catch (BusinessException ex) {
+            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
+            agentTraceService.recordModelStep(
+                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_FAILED,
+                    inputSummary, null, null, TokenUsage.ZERO, latencyMs
+            );
+            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_FAILED, null, ex.getMessage());
             throw ex;
         } catch (Exception ex) {
+            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
+            agentTraceService.recordModelStep(
+                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_FAILED,
+                    inputSummary, null, null, TokenUsage.ZERO, latencyMs
+            );
+            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_FAILED, null, ex.getMessage());
             log.warn("AI 生成学习计划失败，baseLevel={}, goal={}", baseLevel, goal, ex);
             throw new BusinessException("AI 生成学习计划失败，请稍后重试");
         }

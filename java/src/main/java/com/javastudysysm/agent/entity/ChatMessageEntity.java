@@ -30,6 +30,12 @@ public class ChatMessageEntity {
 
     private String skillCode;
 
+    private Integer promptTokens;
+
+    private Integer completionTokens;
+
+    private Integer totalTokens;
+
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createdAt;
 }

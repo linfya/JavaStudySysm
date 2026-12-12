@@ -1,5 +1,6 @@
 # 复制本文件为 application-local.yml 并填入本地真实配置（application-local.yml 不会被提交）
-# 也可以不建该文件，直接通过环境变量注入：DB_PASSWORD / REDIS_HOST / REDIS_PASSWORD / APP_JWT_SECRET / AI_DASHSCOPE_API_KEY
+# 也可以不建该文件，直接通过环境变量注入：
+# DB_PASSWORD / REDIS_HOST / REDIS_PASSWORD / APP_JWT_SECRET / AI_DASHSCOPE_API_KEY / AI_DEEPSEEK_API_KEY / AI_ZHIPU_API_KEY
 spring:
   datasource:
     password: your-mysql-password
@@ -13,3 +14,12 @@ app:
   auth:
     # Base64 编码、至少 256 bit 的随机串
     jwt-secret: your-base64-jwt-secret
+  ai:
+    providers:
+      # 如需接入多家模型，在下方填入对应 API Key；留空则自动回退到通义千问（dashscope）
+      deepseek:
+        api-key: ""
+      zhipu:
+        api-key: ""
+      moonshot:
+        api-key: ""

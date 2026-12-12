@@ -2,6 +2,10 @@ package com.javastudysysm.agent.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.javastudysysm.agent.ai.core.TokenUsage;
+import com.javastudysysm.agent.ai.model.AgentRole;
+import com.javastudysysm.agent.ai.model.ModelRouter;
+import com.javastudysysm.agent.ai.trace.AgentTraceService;
 import com.javastudysysm.agent.dto.study.ExerciseEvaluationResponse;
 import com.javastudysysm.agent.dto.study.ExerciseMetaResponse;
 import com.javastudysysm.agent.dto.study.ExerciseQuestionResponse;
@@ -17,8 +21,8 @@ import com.javastudysysm.agent.mapper.ExerciseSubmissionMapper;
 import com.javastudysysm.agent.service.ExerciseService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.ai.chat.client.ResponseEntity;
+import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
@@ -51,8 +55,8 @@ public class ExerciseServiceImpl implements ExerciseService {
     private final ExerciseQuestionMapper exerciseQuestionMapper;
     private final ExerciseSubmissionMapper exerciseSubmissionMapper;
     private final ErrorBookItemMapper errorBookItemMapper;
-    @Qualifier("qwenTaskClient")
-    private final ChatClient qwenTaskClient;
+    private final ModelRouter modelRouter;
+    private final AgentTraceService agentTraceService;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
 
@@ -96,7 +100,7 @@ public class ExerciseServiceImpl implements ExerciseService {
         String answer = normalizeRequiredText(request.getAnswer(), "答案不能为空");
 
         // AI 批改在事务外执行，避免长耗时请求占用数据库连接
-        EvaluationResult evaluationResult = evaluateAnswer(question, answer);
+        EvaluationResult evaluationResult = evaluateAnswer(userId, question, answer);
 
         ExerciseSubmissionEntity submission = transactionTemplate.execute(status -> {
             ExerciseSubmissionEntity entity = new ExerciseSubmissionEntity();
@@ -184,22 +188,44 @@ public class ExerciseServiceImpl implements ExerciseService {
                 + "}\n";
     }
 
-    private EvaluationResult evaluateAnswer(ExerciseQuestionEntity question, String answer) {
+    private EvaluationResult evaluateAnswer(Long userId, ExerciseQuestionEntity question, String answer) {
+        String inputSummary = "题目 #" + question.getId() + "：" + safeText(question.getTitle());
+        AgentTraceService.RunContext runContext = agentTraceService.startRun(
+                userId, null, AgentTraceService.WORKFLOW_EXERCISE_GRADING, inputSummary
+        );
+        ModelRouter.ResolvedModel resolved = modelRouter.resolve(AgentRole.EXAMINER);
+        long stepStartMs = System.currentTimeMillis();
         try {
-            return evaluateAnswerByAi(question, answer);
+            ResponseEntity<ChatResponse, AiExerciseEvaluationResult> responseEntity = resolved.taskClient().prompt()
+                    .system(buildExerciseGradingSystemPrompt())
+                    .user(buildExerciseGradingUserPrompt(question, answer))
+                    .call()
+                    .responseEntity(AiExerciseEvaluationResult.class);
+            TokenUsage usage = TokenUsage.from(responseEntity.response());
+            EvaluationResult result = normalizeAiResult(responseEntity.entity(), question);
+            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
+            agentTraceService.recordModelStep(
+                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_COMPLETED,
+                    inputSummary, "得分：" + result.score() + "，" + result.summary(),
+                    Map.of("exerciseId", question.getId(), "score", result.score(), "correct", result.correct()),
+                    usage, latencyMs
+            );
+            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_COMPLETED, result.summary(), null);
+            return result;
         } catch (Exception ex) {
+            long latencyMs = Math.max(0L, System.currentTimeMillis() - stepStartMs);
             log.warn("AI 批改失败，回退规则评分，exerciseId={}", question.getId(), ex);
-            return evaluateAnswerFallback(question, answer);
+            EvaluationResult fallback = evaluateAnswerFallback(question, answer);
+            agentTraceService.recordModelStep(
+                    runContext, resolved, AgentTraceService.STEP_TYPE_LLM, AgentTraceService.STATUS_FAILED,
+                    inputSummary, "已降级规则评分：" + fallback.score(),
+                    Map.of("exerciseId", question.getId(), "fallbackRuleUsed", true),
+                    TokenUsage.ZERO, latencyMs
+            );
+            agentTraceService.finishRun(runContext, AgentTraceService.STATUS_COMPLETED,
+                    "降级规则评分：" + fallback.summary(), ex.getMessage());
+            return fallback;
         }
-    }
-
-    private EvaluationResult evaluateAnswerByAi(ExerciseQuestionEntity question, String answer) {
-        AiExerciseEvaluationResult rawResult = qwenTaskClient.prompt()
-                .system(buildExerciseGradingSystemPrompt())
-                .user(buildExerciseGradingUserPrompt(question, answer))
-                .call()
-                .entity(AiExerciseEvaluationResult.class);
-        return normalizeAiResult(rawResult, question);
     }
 
     private String buildExerciseGradingSystemPrompt() {
