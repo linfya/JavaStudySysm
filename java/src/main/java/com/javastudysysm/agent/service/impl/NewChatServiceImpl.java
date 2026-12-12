@@ -1,6 +1,7 @@
 package com.javastudysysm.agent.service.impl;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.javastudysysm.agent.ai.prompt.SkillLoader;
 import com.javastudysysm.agent.config.AppProperties;
 import com.javastudysysm.agent.dto.chat.ChatStreamRequest;
 import com.javastudysysm.agent.entity.ChatMessageEntity;
@@ -13,14 +14,18 @@ import com.javastudysysm.agent.security.UserSession;
 import com.javastudysysm.agent.service.AuthService;
 import com.javastudysysm.agent.service.NewChatService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import reactor.core.publisher.Flux;
 
 import java.time.LocalDateTime;
+import java.util.concurrent.atomic.AtomicBoolean;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class NewChatServiceImpl extends ServiceImpl<NewChatMapper, ChatMessageEntity> implements NewChatService {
@@ -30,10 +35,12 @@ public class NewChatServiceImpl extends ServiceImpl<NewChatMapper, ChatMessageEn
     private static final String STATUS_STREAMING = "STREAMING";
     private static final String STATUS_COMPLETED = "COMPLETED";
     private static final String STATUS_FAILED = "FAILED";
+    private static final String STATUS_CANCELLED = "CANCELLED";
     private static final int TITLE_MAX_LENGTH = 40;
     private static final int PREVIEW_MAX_LENGTH = 120;
     private static final String DEFAULT_ERROR_MESSAGE = "抱歉，消息生成失败，请稍后重试。";
     private static final String DEFAULT_EMPTY_MESSAGE = "抱歉，我暂时没有生成到有效内容，请稍后重试。";
+    private static final String DEFAULT_CANCELLED_MESSAGE = "（已停止生成）";
 
     @Qualifier("springAiQwenClient")
     private final ChatClient springAiQwenClient;
@@ -41,6 +48,7 @@ public class NewChatServiceImpl extends ServiceImpl<NewChatMapper, ChatMessageEn
     private final ConversationMapper conversationMapper;
     private final ChatMessageMapper chatMessageMapper;
     private final AppProperties appProperties;
+    private final SkillLoader skillLoader;
 
     @Override
     public Flux<String> newChat(ChatStreamRequest request) {
@@ -56,23 +64,51 @@ public class NewChatServiceImpl extends ServiceImpl<NewChatMapper, ChatMessageEn
 
         createMessage(conversation.getId(), ROLE_USER, question, nextSeqNo, STATUS_COMPLETED, skillCode);
         ChatMessageEntity assistantMessage = createMessage(conversation.getId(), ROLE_ASSISTANT, "", nextSeqNo + 1, STATUS_STREAMING, skillCode);
-        String prompt = buildPrompt(skillCode, question, studyPlanContext, errorBookContext);
-        String skillToolName = resolveSkillToolName(skillCode);
+        String systemPrompt = skillLoader.getPrompt(skillCode);
+        String userPrompt = buildUserPrompt(question, studyPlanContext, errorBookContext);
         String conversationMemoryId = buildConversationMemoryId(userSession.getUserId(), conversation.getId());
         StringBuilder assistantContent = new StringBuilder();
+        // 保证完成/失败/取消三种终态只落库一次
+        AtomicBoolean finished = new AtomicBoolean(false);
 
         return springAiQwenClient.prompt()
-                .advisors(advisors -> advisors.param("chat_memory_conversation_id" , conversationMemoryId))
-                .toolNames(skillToolName)
-                .user(prompt)
+                .advisors(advisors -> advisors.param(ChatMemory.CONVERSATION_ID, conversationMemoryId))
+                .system(systemPrompt)
+                .user(userPrompt)
                 .stream()
                 .content()
                 .switchIfEmpty(Flux.just(DEFAULT_EMPTY_MESSAGE))
                 .map(chunk -> chunk == null ? "" : chunk)
                 .doOnNext(assistantContent::append)
-                .doOnComplete(() -> finishAssistantMessage(conversation, assistantMessage, skillCode, assistantContent.toString(), STATUS_COMPLETED))
-                .doOnError(ex -> finishAssistantMessage(conversation, assistantMessage, skillCode, assistantContent.toString(), STATUS_FAILED))
+                .doOnComplete(() -> finishOnce(finished, conversation, assistantMessage, skillCode,
+                        assistantContent.toString(), STATUS_COMPLETED, DEFAULT_ERROR_MESSAGE))
+                .doOnError(ex -> {
+                    log.warn("AI 流式对话失败，conversationId={}", conversation.getId(), ex);
+                    finishOnce(finished, conversation, assistantMessage, skillCode,
+                            assistantContent.toString(), STATUS_FAILED, DEFAULT_ERROR_MESSAGE);
+                })
+                // 用户点击“停止生成”或断开连接时，保存已生成的部分内容，避免消息永远停在 STREAMING
+                .doOnCancel(() -> finishOnce(finished, conversation, assistantMessage, skillCode,
+                        assistantContent.toString(), STATUS_CANCELLED, DEFAULT_CANCELLED_MESSAGE))
                 .onErrorResume(ex -> assistantContent.length() == 0 ? Flux.just(DEFAULT_ERROR_MESSAGE) : Flux.empty());
+    }
+
+    private void finishOnce(AtomicBoolean finished,
+                            ConversationEntity conversation,
+                            ChatMessageEntity assistantMessage,
+                            String skillCode,
+                            String assistantContent,
+                            String status,
+                            String fallbackContent) {
+        if (!finished.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            finishAssistantMessage(conversation, assistantMessage, skillCode, assistantContent, status, fallbackContent);
+        } catch (Exception ex) {
+            // 终态回调中抛异常会打断响应流，这里只记录日志
+            log.error("保存 AI 消息终态失败，messageId={}, status={}", assistantMessage.getId(), status, ex);
+        }
     }
 
     private ConversationEntity prepareConversation(Long userId, ChatStreamRequest request, String skillCode, String question) {
@@ -119,8 +155,9 @@ public class NewChatServiceImpl extends ServiceImpl<NewChatMapper, ChatMessageEn
                                         ChatMessageEntity assistantMessage,
                                         String skillCode,
                                         String assistantContent,
-                                        String status) {
-        String finalContent = StringUtils.hasText(assistantContent) ? assistantContent : DEFAULT_ERROR_MESSAGE;
+                                        String status,
+                                        String fallbackContent) {
+        String finalContent = StringUtils.hasText(assistantContent) ? assistantContent : fallbackContent;
         assistantMessage.setContent(finalContent);
         assistantMessage.setStatus(status);
         assistantMessage.setSkillCode(skillCode);
@@ -143,53 +180,33 @@ public class NewChatServiceImpl extends ServiceImpl<NewChatMapper, ChatMessageEn
 
     private String resolveSkillCode(String skillCode) {
         String normalizedSkillCode = normalizeOptionalText(skillCode);
-        return StringUtils.hasText(normalizedSkillCode)
+        // 只接受已加载的技能，未知技能回退到默认技能
+        return StringUtils.hasText(normalizedSkillCode) && skillLoader.exists(normalizedSkillCode)
                 ? normalizedSkillCode
                 : appProperties.getChat().getDefaultSkill();
     }
 
-    private String buildPrompt(String skillCode, String question, String studyPlanContext, String errorBookContext) {
-        String skillToolName = resolveSkillToolName(skillCode);
-        String prompt = switch (skillCode) {
-            case "code-generate" -> "请先调用工具 " + skillToolName + " 获取你的角色与输出规则，再基于工具返回内容完成回答。\n\n用户需求：\n" + question;
-            case "code-fix" -> "请先调用工具 " + skillToolName + " 获取你的角色与输出规则，再基于工具返回内容完成回答。\n\n用户问题：\n" + question;
-            case "code-optimize" -> "请先调用工具 " + skillToolName + " 获取你的角色与输出规则，再基于工具返回内容完成回答。\n\n待优化内容：\n" + question;
-            case "java-tutor" -> "请先调用工具 " + skillToolName + " 获取你的角色与输出规则，再基于工具返回内容完成回答。\n\n问题：\n" + question;
-            default -> question;
-        };
-
+    private String buildUserPrompt(String question, String studyPlanContext, String errorBookContext) {
         boolean hasStudyPlanContext = StringUtils.hasText(studyPlanContext);
         boolean hasErrorBookContext = StringUtils.hasText(errorBookContext);
         if (!hasStudyPlanContext && !hasErrorBookContext) {
-            return prompt;
+            return question;
         }
 
         StringBuilder contextPrompt = new StringBuilder();
         if (hasStudyPlanContext) {
-            contextPrompt.append(studyPlanContext.trim()).append("\n\n");
+            contextPrompt.append("【当前学习计划上下文】\n").append(studyPlanContext.trim()).append("\n\n");
         }
         if (hasErrorBookContext) {
-            contextPrompt.append(errorBookContext.trim()).append("\n\n");
+            contextPrompt.append("【当前错题本上下文】\n").append(errorBookContext.trim()).append("\n\n");
         }
 
         return contextPrompt
-                .append("请先调用工具 ")
-                .append(skillToolName)
-                .append(" 获取你的角色与输出规则，再结合上述")
+                .append("请结合上述")
                 .append(hasStudyPlanContext && hasErrorBookContext ? "学习计划和错题本" : hasStudyPlanContext ? "学习计划" : "错题本")
-                .append("上下文回答。\n\n用户当前输入：\n")
+                .append("上下文回答以下问题：\n")
                 .append(question)
                 .toString();
-    }
-
-    private String resolveSkillToolName(String skillCode) {
-        return switch (skillCode) {
-            case "code-generate" -> "codeGenerateSkill";
-            case "code-fix" -> "codeFixSkill";
-            case "code-optimize" -> "codeOptimizeSkill";
-            case "java-tutor" -> "javaTutorSkill";
-            default -> "javaTutorSkill";
-        };
     }
 
     private String normalizeRequiredText(String text, String errorMessage) {

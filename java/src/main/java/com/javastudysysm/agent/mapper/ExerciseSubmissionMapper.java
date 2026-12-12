@@ -51,4 +51,15 @@ public interface ExerciseSubmissionMapper extends BaseMapper<ExerciseSubmissionE
             WHERE user_id = #{userId} AND is_correct = 1
             """)
     long countCorrectByUserId(@Param("userId") Long userId);
+
+    @Select("""
+            SELECT exercise_id AS exerciseId, COUNT(*) AS submissionCount
+            FROM exercise_submission
+            WHERE user_id = #{userId}
+            GROUP BY exercise_id
+            """)
+    List<ExerciseSubmissionCount> countGroupByExerciseId(@Param("userId") Long userId);
+
+    record ExerciseSubmissionCount(Long exerciseId, Integer submissionCount) {
+    }
 }

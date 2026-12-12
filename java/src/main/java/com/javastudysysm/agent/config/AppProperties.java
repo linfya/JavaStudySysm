@@ -5,11 +5,8 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.Data;
-
-import org.springframework.boot.autoconfigure.cache.CacheProperties.Redis;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
-import org.stringtemplate.v4.compiler.CodeGenerator.primary_return;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,10 +28,6 @@ public class AppProperties {
     @Valid
     private Auth auth = new Auth();
 
-    private Redis redis = new Redis();
-
-    
-
     @Data
     public static class Cors {
         @NotEmpty(message = "app.cors.allowed-origins 不能为空")
@@ -43,34 +36,17 @@ public class AppProperties {
 
     @Data
     public static class Qwen {
-        @NotBlank(message = "app.qwen.api-key 不能为空")
+        @NotBlank(message = "app.qwen.api-key 不能为空，请设置环境变量 AI_DASHSCOPE_API_KEY")
         private String apiKey;
 
         @NotBlank(message = "app.qwen.model 不能为空")
         private String model;
-
-        @NotBlank(message = "app.qwen.base-url 不能为空")
-        private String baseUrl;
-
-        @Min(value = 1000, message = "app.qwen.connect-timeout-ms 不能小于 1000")
-        private Integer connectTimeoutMs;
-
-        @Min(value = 1000, message = "app.qwen.read-timeout-ms 不能小于 1000")
-        private Integer readTimeoutMs;
     }
-    
-    @Data
-    public static class Redis {
-        private String host;
-        private int port;
-        private String password;
-    }
-
 
     @Data
     public static class Chat {
         @Min(value = 1, message = "app.chat.max-history-messages 不能小于 1")
-        private Integer maxHistoryMessages;
+        private Integer maxHistoryMessages = 20;
 
         @NotBlank(message = "app.chat.assistant-name 不能为空")
         private String assistantName;
@@ -81,7 +57,7 @@ public class AppProperties {
 
     @Data
     public static class Auth {
-        @NotBlank(message = "app.auth.jwt-secret 不能为空")
+        @NotBlank(message = "app.auth.jwt-secret 不能为空，请设置环境变量 APP_JWT_SECRET 或在 application-local.yml 中配置")
         private String jwtSecret;
 
         @Min(value = 60, message = "app.auth.jwt-expire-seconds 不能小于 60")

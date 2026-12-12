@@ -16,10 +16,11 @@ import com.javastudysysm.agent.mapper.ExerciseQuestionMapper;
 import com.javastudysysm.agent.mapper.ExerciseSubmissionMapper;
 import com.javastudysysm.agent.service.ExerciseService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -33,6 +34,7 @@ import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ExerciseServiceImpl implements ExerciseService {
@@ -49,8 +51,9 @@ public class ExerciseServiceImpl implements ExerciseService {
     private final ExerciseQuestionMapper exerciseQuestionMapper;
     private final ExerciseSubmissionMapper exerciseSubmissionMapper;
     private final ErrorBookItemMapper errorBookItemMapper;
-    @Qualifier("springAiQwenClient")
-    private final ChatClient springAiQwenClient;
+    @Qualifier("qwenTaskClient")
+    private final ChatClient qwenTaskClient;
+    private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -85,7 +88,6 @@ public class ExerciseServiceImpl implements ExerciseService {
     }
 
     @Override
-    @Transactional
     public ExerciseEvaluationResponse submitExercise(Long userId, Long exerciseId, ExerciseSubmitRequest request) {
         ExerciseQuestionEntity question = exerciseQuestionMapper.selectEnabledById(exerciseId);
         if (question == null) {
@@ -93,18 +95,26 @@ public class ExerciseServiceImpl implements ExerciseService {
         }
         String answer = normalizeRequiredText(request.getAnswer(), "答案不能为空");
 
+        // AI 批改在事务外执行，避免长耗时请求占用数据库连接
         EvaluationResult evaluationResult = evaluateAnswer(question, answer);
-        ExerciseSubmissionEntity submission = new ExerciseSubmissionEntity();
-        submission.setUserId(userId);
-        submission.setExerciseId(exerciseId);
-        submission.setAnswerText(answer);
-        submission.setScore(evaluationResult.score());
-        submission.setIsCorrect(evaluationResult.correct());
-        submission.setCommentText(evaluationResult.summary());
-        submission.setExplanationText(evaluationResult.feedbackMarkdown());
-        submission.setSuggestionsJson(writeSuggestions(evaluationResult.suggestions()));
-        submission.setSubmittedAt(LocalDateTime.now());
-        if (exerciseSubmissionMapper.insert(submission) != 1 || submission.getId() == null) {
+
+        ExerciseSubmissionEntity submission = transactionTemplate.execute(status -> {
+            ExerciseSubmissionEntity entity = new ExerciseSubmissionEntity();
+            entity.setUserId(userId);
+            entity.setExerciseId(exerciseId);
+            entity.setAnswerText(answer);
+            entity.setScore(evaluationResult.score());
+            entity.setIsCorrect(evaluationResult.correct());
+            entity.setCommentText(evaluationResult.summary());
+            entity.setExplanationText(evaluationResult.feedbackMarkdown());
+            entity.setSuggestionsJson(writeSuggestions(evaluationResult.suggestions()));
+            entity.setSubmittedAt(LocalDateTime.now());
+            if (exerciseSubmissionMapper.insert(entity) != 1 || entity.getId() == null) {
+                throw new BusinessException("提交练习失败");
+            }
+            return entity;
+        });
+        if (submission == null) {
             throw new BusinessException("提交练习失败");
         }
 
@@ -123,11 +133,10 @@ public class ExerciseServiceImpl implements ExerciseService {
 
     private ExerciseQuestionEntity selectQuestionForUser(List<ExerciseQuestionEntity> questions, Long userId) {
         Map<Long, Integer> submissionCount = new LinkedHashMap<>();
-        for (ExerciseQuestionEntity question : questions) {
-            submissionCount.put(question.getId(), 0);
-        }
-        for (ExerciseQuestionEntity question : questions) {
-            submissionCount.computeIfPresent(question.getId(), (key, value) -> value + 0);
+        for (ExerciseSubmissionMapper.ExerciseSubmissionCount item : exerciseSubmissionMapper.countGroupByExerciseId(userId)) {
+            if (item != null && item.exerciseId() != null) {
+                submissionCount.put(item.exerciseId(), item.submissionCount() == null ? 0 : item.submissionCount());
+            }
         }
         return questions.stream()
                 .min((left, right) -> {
@@ -179,32 +188,18 @@ public class ExerciseServiceImpl implements ExerciseService {
         try {
             return evaluateAnswerByAi(question, answer);
         } catch (Exception ex) {
+            log.warn("AI 批改失败，回退规则评分，exerciseId={}", question.getId(), ex);
             return evaluateAnswerFallback(question, answer);
         }
     }
 
     private EvaluationResult evaluateAnswerByAi(ExerciseQuestionEntity question, String answer) {
-        String aiContent;
-        try {
-            aiContent = springAiQwenClient.prompt()
-                    .system(buildExerciseGradingSystemPrompt())
-                    .user(buildExerciseGradingUserPrompt(question, answer))
-                    .call()
-                    .content();
-        } catch (Exception ex) {
-            throw new BusinessException("AI 批改失败，请稍后重试");
-        }
-
-        if (!StringUtils.hasText(aiContent)) {
-            throw new BusinessException("AI 未返回有效的批改结果");
-        }
-
-        try {
-            AiExerciseEvaluationResult rawResult = objectMapper.readValue(sanitizeJsonContent(aiContent), AiExerciseEvaluationResult.class);
-            return normalizeAiResult(rawResult, question);
-        } catch (Exception ex) {
-            throw new BusinessException("AI 返回的批改结果格式无法解析");
-        }
+        AiExerciseEvaluationResult rawResult = qwenTaskClient.prompt()
+                .system(buildExerciseGradingSystemPrompt())
+                .user(buildExerciseGradingUserPrompt(question, answer))
+                .call()
+                .entity(AiExerciseEvaluationResult.class);
+        return normalizeAiResult(rawResult, question);
     }
 
     private String buildExerciseGradingSystemPrompt() {
@@ -285,20 +280,6 @@ public class ExerciseServiceImpl implements ExerciseService {
             builder.append("\n### 题目解析\n").append(question.getAnalysis().trim());
         }
         return builder.toString();
-    }
-
-    private String sanitizeJsonContent(String content) {
-        String normalized = content == null ? "" : content.trim();
-        if (normalized.startsWith("```")) {
-            normalized = normalized.replaceFirst("^```(?:json)?\\s*", "");
-            normalized = normalized.replaceFirst("\\s*```$", "");
-        }
-        int start = normalized.indexOf('{');
-        int end = normalized.lastIndexOf('}');
-        if (start >= 0 && end > start) {
-            return normalized.substring(start, end + 1);
-        }
-        return normalized;
     }
 
     private String safeText(String value) {

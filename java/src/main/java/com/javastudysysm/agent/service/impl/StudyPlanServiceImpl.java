@@ -1,7 +1,6 @@
 package com.javastudysysm.agent.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.javastudysysm.agent.dto.study.StudyPlanDetailResponse;
 import com.javastudysysm.agent.dto.study.StudyPlanGenerateRequest;
 import com.javastudysysm.agent.dto.study.StudyPlanPhaseProgressUpdateRequest;
@@ -18,10 +17,12 @@ import com.javastudysysm.agent.mapper.StudyPlanPhaseMapper;
 import com.javastudysysm.agent.mapper.StudyPlanTaskMapper;
 import com.javastudysysm.agent.service.StudyPlanService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class StudyPlanServiceImpl implements StudyPlanService {
@@ -39,9 +41,9 @@ public class StudyPlanServiceImpl implements StudyPlanService {
     private static final String STATUS_COMPLETED = "COMPLETED";
     private static final String STATUS_ARCHIVED = "ARCHIVED";
 
-    @Qualifier("springAiQwenClient")
-    private final ChatClient springAiQwenClient;
-    private final ObjectMapper objectMapper;
+    @Qualifier("qwenTaskClient")
+    private final ChatClient qwenTaskClient;
+    private final TransactionTemplate transactionTemplate;
     private final StudyPlanMapper studyPlanMapper;
     private final StudyPlanPhaseMapper studyPlanPhaseMapper;
     private final StudyPlanTaskMapper studyPlanTaskMapper;
@@ -60,13 +62,22 @@ public class StudyPlanServiceImpl implements StudyPlanService {
     }
 
     @Override
-    @Transactional
     public StudyPlanDetailResponse generatePlan(Long userId, StudyPlanGenerateRequest request) {
         String baseLevel = normalizeRequiredText(request.getBaseLevel(), "当前基础不能为空");
         String goal = normalizeRequiredText(request.getGoal(), "学习目标不能为空");
         int dailyHours = resolveDailyHours(request.getDailyHours());
+        // LLM 生成耗时较长，在事务外执行，避免长时间占用数据库连接
+        AiStudyPlanResult aiPlan = generatePlanByAi(baseLevel, goal, dailyHours);
+
+        Long planId = transactionTemplate.execute(status -> persistGeneratedPlan(userId, baseLevel, goal, dailyHours, aiPlan));
+        if (planId == null) {
+            throw new BusinessException("生成学习计划失败");
+        }
+        return getPlanDetail(userId, planId);
+    }
+
+    private Long persistGeneratedPlan(Long userId, String baseLevel, String goal, int dailyHours, AiStudyPlanResult aiPlan) {
         LocalDateTime now = LocalDateTime.now();
-        AiStudyPlanResult aiPlan = generatePlanByAi(userId, baseLevel, goal, dailyHours);
 
         studyPlanMapper.update(null, new LambdaUpdateWrapper<StudyPlanEntity>()
                 .eq(StudyPlanEntity::getUserId, userId)
@@ -117,7 +128,7 @@ public class StudyPlanServiceImpl implements StudyPlanService {
             }
         }
 
-        return getPlanDetail(userId, plan.getId());
+        return plan.getId();
     }
 
     @Override
@@ -390,27 +401,19 @@ public class StudyPlanServiceImpl implements StudyPlanService {
         return "当前基础：" + baseLevel + "；目标：" + goal + "；建议每日投入 " + formatDailyHoursLabel(dailyHours) + "，按阶段完成任务并逐步推进。";
     }
 
-    private AiStudyPlanResult generatePlanByAi(Long userId, String baseLevel, String goal, int dailyHours) {
-        String aiContent;
+    private AiStudyPlanResult generatePlanByAi(String baseLevel, String goal, int dailyHours) {
         try {
-            aiContent = springAiQwenClient.prompt()
+            AiStudyPlanResult rawResult = qwenTaskClient.prompt()
                     .system(buildStudyPlanSystemPrompt())
                     .user(buildStudyPlanUserPrompt(baseLevel, goal, dailyHours))
                     .call()
-                    .content();
-        } catch (Exception ex) {
-            throw new BusinessException("AI 生成学习计划失败，请稍后重试");
-        }
-
-        if (!StringUtils.hasText(aiContent)) {
-            throw new BusinessException("AI 未返回有效的学习计划内容");
-        }
-
-        try {
-            AiStudyPlanResult rawResult = objectMapper.readValue(sanitizeJsonContent(aiContent), AiStudyPlanResult.class);
+                    .entity(AiStudyPlanResult.class);
             return validateAiResult(rawResult, goal, baseLevel, dailyHours);
+        } catch (BusinessException ex) {
+            throw ex;
         } catch (Exception ex) {
-            throw new BusinessException("AI 返回的学习计划格式无法解析");
+            log.warn("AI 生成学习计划失败，baseLevel={}, goal={}", baseLevel, goal, ex);
+            throw new BusinessException("AI 生成学习计划失败，请稍后重试");
         }
     }
 
@@ -495,24 +498,6 @@ public class StudyPlanServiceImpl implements StudyPlanService {
                 })
                 .filter(Objects::nonNull)
                 .toList();
-    }
-
-    private String sanitizeJsonContent(String content) {
-        String normalized = content == null ? "" : content.trim();
-        if (normalized.startsWith("```")) {
-            int firstLineBreak = normalized.indexOf('\n');
-            if (firstLineBreak > -1) {
-                normalized = normalized.substring(firstLineBreak + 1);
-            }
-            if (normalized.endsWith("```")) {
-                normalized = normalized.substring(0, normalized.length() - 3);
-            }
-        }
-        return normalized.trim();
-    }
-
-    private String buildStudyPlanConversationMemoryId(Long userId) {
-        return "study_plan_generation:" + userId + ":" + System.currentTimeMillis();
     }
 
     private record AiStudyPlanResult(String title,

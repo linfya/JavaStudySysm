@@ -163,23 +163,6 @@ function buildErrorBookContext(item: ErrorBookDetail) {
   ].join('\n');
 }
 
-function buildMessageWithErrorBookContext(message: string, errorBookContext?: string) {
-  const normalizedMessage = message.trim();
-  const normalizedErrorBookContext = errorBookContext?.trim();
-
-  if (!normalizedErrorBookContext) {
-    return normalizedMessage;
-  }
-
-  return [
-    normalizedMessage,
-    '',
-    '---',
-    '【自动附加的错题上下文】',
-    normalizedErrorBookContext,
-  ].join('\n');
-}
-
 export default function Chat() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -586,7 +569,6 @@ export default function Chat() {
 
   const handleSend = async (text: string) => {
     const normalizedText = text.trim();
-    const outboundMessage = buildMessageWithErrorBookContext(normalizedText, selectedErrorBookOption?.context);
     const shouldPersistConversation = isAuthenticated();
 
     if (!normalizedText || isGenerating) {
@@ -615,7 +597,7 @@ export default function Chat() {
       const response = await openChatStream({
         clientId,
         conversationId: shouldPersistConversation ? activeConversationId : null,
-        message: outboundMessage,
+        message: normalizedText,
         skillCode: selectedSkillCode || undefined,
         studyPlanContext: selectedStudyPlanOption?.context,
         errorBookContext: selectedErrorBookOption?.context,
@@ -1304,7 +1286,7 @@ export default function Chat() {
                 </div>
 
                 <span className="font-ui text-[12px] text-gray-text/60 dark:text-white/45 shrink-0 transition-colors duration-500 pt-3">
-                  {buildMessageWithErrorBookContext(inputValue, selectedErrorBookOption?.context).length.toLocaleString()}/3,000
+                  {inputValue.length.toLocaleString()}/3,000
                 </span>
               </div>
             </div>
