@@ -1,0 +1,22 @@
+# 构建产物
+java/target/
+web/node_modules/
+web/dist/
+
+# 日志与 JVM 崩溃转储
+*.log
+hs_err_pid*
+replay_pid*
+
+# 本地敏感配置
+java/src/main/resources/application-local.yml
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea/
+*.iml
+.vscode/*
+!.vscode/settings.json
+!.vscode/launch.json

@@ -1,0 +1,20 @@
+{
+  "java.compile.nullAnalysis.mode": "automatic",
+  "java.configuration.runtimes": [
+    {
+      "name": "JavaSE-21",
+      "path": "D:\\Program Files\\Java\\JAVA-jdk21",
+      "default": true
+    }
+  ],
+  "java.jdt.ls.java.home": "D:\\Program Files\\Java\\JAVA-jdk21",
+  "maven.terminal.useJavaHome": true,
+  "terminal.integrated.env.windows": {
+    "JAVA_HOME": "D:\\Program Files\\Java\\JAVA-jdk21",
+    "Path": "D:\\Program Files\\Java\\JAVA-jdk21\\bin;${env:Path}"
+},
+"java.configuration.updateBuildConfiguration": "automatic",
+"java.jdt.ls.vmargs": "-XX:+UseParallelGC -XX:GCTimeRatio=4 -XX:AdaptiveSizePolicyWeight=90 -Dsun.zip.disableMemoryMapping=true -Xmx4G -Xms100m -Xlog:disable",
+"java.debug.settings.onBuildFailureProceed": true
+}
+
