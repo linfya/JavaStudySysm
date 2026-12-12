@@ -1,9 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, MessageSquare, Trash2, ArrowUp, Sparkles, Copy, Bookmark, Square, BookOpenCheck, ChevronDown, Loader2, Lock, X, AlertCircle } from 'lucide-react';
+import { Plus, MessageSquare, Trash2, ArrowUp, Sparkles, Copy, Bookmark, Square, BookOpenCheck, ChevronDown, Loader2, Lock, X, AlertCircle, Cpu, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { cn } from '@/lib/utils';
+import AgentCollabPanel from '@/components/AgentCollabPanel';
+import {
+  applyAgentEvent,
+  createInitialRunState,
+  formatDuration,
+  parseAgentSseStream,
+  type AgentRunLiveState,
+} from '@/lib/agentStream';
 import {
   createCollection,
   deleteConversation,
@@ -17,7 +25,7 @@ import {
   listConversations,
   listErrorBookItems,
   listStudyPlans,
-  openChatStream,
+  openAgentChatStream,
   isAuthenticated,
   type ChatSkill,
   type ConversationDetail,
@@ -31,6 +39,7 @@ interface Message {
   id: string;
   role: 'user' | 'ai';
   content: string;
+  collabTrace?: AgentRunLiveState;
 }
 
 interface StudyPlanOption {
@@ -58,12 +67,16 @@ interface ErrorBookOption {
 }
 
 const JAVA_TUTOR_SKILL_CODE = 'java-tutor';
+const AUTO_SKILL_CODE = 'auto';
 
 const FALLBACK_CHAT_SKILLS: ChatSkill[] = [
+  { code: 'auto', name: '智能协同' },
   { code: 'java-tutor', name: 'Java 导学' },
   { code: 'code-generate', name: '代码生成' },
   { code: 'code-fix', name: '代码纠错' },
   { code: 'code-optimize', name: '代码优化' },
+  { code: 'planner-chat', name: '规划顾问' },
+  { code: 'examiner-chat', name: '出题自测' },
 ];
 
 function mapRole(role: string): 'user' | 'ai' {
@@ -188,6 +201,8 @@ export default function Chat() {
   const [expandedStudyPlanId, setExpandedStudyPlanId] = useState<number | null>(null);
   const [isLoadingStudyPlans, setIsLoadingStudyPlans] = useState(false);
   const [isLoadingErrorBookItems, setIsLoadingErrorBookItems] = useState(false);
+  const [activeCollabRun, setActiveCollabRun] = useState<AgentRunLiveState | null>(null);
+  const [isCollabPanelOpen, setIsCollabPanelOpen] = useState(true);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const planMenuRef = useRef<HTMLDivElement>(null);
   const errorBookMenuRef = useRef<HTMLDivElement>(null);
@@ -353,7 +368,7 @@ export default function Chat() {
     if (!selectedStudyPlanOption) {
       return;
     }
-    setSelectedSkillCode(javaTutorSkillCode);
+    setSelectedSkillCode((prev) => (prev === AUTO_SKILL_CODE ? AUTO_SKILL_CODE : javaTutorSkillCode));
   }, [javaTutorSkillCode, selectedStudyPlanOption]);
 
   const flushPendingDelta = useCallback(() => {
@@ -518,7 +533,7 @@ export default function Chat() {
 
   const handleStudyPlanSelect = useCallback((option: StudyPlanOption) => {
     setSelectedStudyPlanOption(option);
-    setSelectedSkillCode(javaTutorSkillCode);
+    setSelectedSkillCode((prev) => (prev === AUTO_SKILL_CODE ? AUTO_SKILL_CODE : javaTutorSkillCode));
     setExpandedStudyPlanId(option.planId);
     setIsStudyPlanMenuOpen(false);
   }, [javaTutorSkillCode]);
@@ -546,7 +561,7 @@ export default function Chat() {
 
   const handleErrorBookSelect = useCallback((option: ErrorBookOption) => {
     setSelectedErrorBookOption(option);
-    setSelectedSkillCode(javaTutorSkillCode);
+    setSelectedSkillCode((prev) => (prev === AUTO_SKILL_CODE ? AUTO_SKILL_CODE : javaTutorSkillCode));
     setIsErrorBookMenuOpen(false);
   }, [javaTutorSkillCode]);
 
@@ -589,36 +604,27 @@ export default function Chat() {
       flushFrameRef.current = null;
     }
 
-    setMessages((prev) => [...prev, { id: userId, role: 'user', content: normalizedText }, { id: assistantId, role: 'ai', content: '' }]);
+    const initialRun = createInitialRunState();
+    let liveRunState: AgentRunLiveState = initialRun;
+    setActiveCollabRun(initialRun);
+
+    setMessages((prev) => [
+      ...prev,
+      { id: userId, role: 'user', content: normalizedText },
+      { id: assistantId, role: 'ai', content: '', collabTrace: initialRun },
+    ]);
     setInputValue('');
     setIsGenerating(true);
 
     try {
-      const response = await openChatStream({
+      const response = await openAgentChatStream({
         clientId,
         conversationId: shouldPersistConversation ? activeConversationId : null,
         message: normalizedText,
-        skillCode: selectedSkillCode || undefined,
+        skillCode: selectedSkillCode || AUTO_SKILL_CODE,
         studyPlanContext: selectedStudyPlanOption?.context,
         errorBookContext: selectedErrorBookOption?.context,
       }, abortController.signal);
-
-      if (!response.body) {
-        throw new Error('后端未返回可读取的流');
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      const contentType = response.headers.get('content-type') || '';
-      const isJsonStream = contentType.includes('application/json');
-      const isEventStream = contentType.includes('text/event-stream');
-      let rawBuffer = '';
-      let jsonScanIndex = 0;
-      let dataArrayStarted = false;
-      let inString = false;
-      let escapeNext = false;
-      let currentString = '';
-      let sseBuffer = '';
 
       const appendAssistantDelta = (delta: string) => {
         if (!delta) {
@@ -643,10 +649,6 @@ export default function Chat() {
         const remainDelta = pendingDeltaRef.current;
         pendingDeltaRef.current = '';
 
-        if (!remainDelta && !fallbackText) {
-          return;
-        }
-
         setMessages((prev) =>
           prev.map((msg) => {
             if (msg.id !== assistantId) {
@@ -654,136 +656,49 @@ export default function Chat() {
             }
 
             const nextContent = `${msg.content}${remainDelta}`;
-            return { ...msg, content: nextContent || fallbackText };
+            return {
+              ...msg,
+              content: nextContent || fallbackText,
+              collabTrace: liveRunState,
+            };
           }),
         );
       };
 
-      const parseJsonStreamChunk = (chunkText: string) => {
-        rawBuffer += chunkText;
-
-        if (!dataArrayStarted) {
-          const dataIndex = rawBuffer.indexOf('"data":[');
-          if (dataIndex === -1) {
-            return;
+      await parseAgentSseStream(response, (event) => {
+        if (event.type === 'token') {
+          if (event.content) {
+            appendAssistantDelta(event.content);
           }
-          dataArrayStarted = true;
-          jsonScanIndex = dataIndex + '"data":['.length;
+          return;
         }
 
-        while (jsonScanIndex < rawBuffer.length) {
-          const char = rawBuffer[jsonScanIndex];
+        liveRunState = applyAgentEvent(liveRunState, event);
+        setActiveCollabRun(liveRunState);
 
-          if (!inString) {
-            if (char === '"') {
-              inString = true;
-              currentString = '';
-              escapeNext = false;
-            } else if (char === ']') {
-              jsonScanIndex += 1;
-              break;
-            }
-            jsonScanIndex += 1;
-            continue;
-          }
-
-          if (escapeNext) {
-            currentString += `\\${char}`;
-            escapeNext = false;
-            jsonScanIndex += 1;
-            continue;
-          }
-
-          if (char === '\\') {
-            escapeNext = true;
-            jsonScanIndex += 1;
-            continue;
-          }
-
-          if (char === '"') {
-            try {
-              appendAssistantDelta(JSON.parse(`"${currentString}"`) as string);
-            } catch {
-              appendAssistantDelta(currentString);
-            }
-            inString = false;
-            currentString = '';
-            jsonScanIndex += 1;
-            continue;
-          }
-
-          currentString += char;
-          jsonScanIndex += 1;
-        }
-      };
-
-      const parseEventStreamChunk = (chunkText: string) => {
-        sseBuffer += chunkText.replace(/\r/g, '');
-
-        while (true) {
-          const boundaryIndex = sseBuffer.indexOf('\n\n');
-          if (boundaryIndex === -1) {
-            break;
-          }
-
-          const rawEvent = sseBuffer.slice(0, boundaryIndex);
-          sseBuffer = sseBuffer.slice(boundaryIndex + 2);
-
-          const dataLines = rawEvent
-            .split('\n')
-            .filter((line) => line.startsWith('data:'))
-            .map((line) => line.slice(5).trimStart());
-
-          if (dataLines.length === 0) {
-            continue;
-          }
-
-          const eventData = dataLines.join('\n');
-          if (eventData === '[DONE]') {
-            continue;
-          }
-
-          appendAssistantDelta(eventData);
-        }
-      };
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) {
-          break;
+        if (event.type === 'error' && event.content) {
+          setPageError(event.content);
+          appendAssistantDelta(event.content);
         }
 
-        const chunkText = decoder.decode(value, { stream: true });
-        if (isJsonStream) {
-          parseJsonStreamChunk(chunkText);
-        } else if (isEventStream) {
-          parseEventStreamChunk(chunkText);
-        } else {
-          appendAssistantDelta(chunkText);
+        if (event.type === 'agent_end' || event.type === 'run_end') {
+          const traceSnapshot = liveRunState;
+          setMessages((prev) =>
+            prev.map((msg) => (msg.id === assistantId ? { ...msg, collabTrace: traceSnapshot } : msg)),
+          );
         }
-      }
-
-      const finalChunk = decoder.decode();
-      if (finalChunk) {
-        if (isJsonStream) {
-          parseJsonStreamChunk(finalChunk);
-        } else if (isEventStream) {
-          parseEventStreamChunk(finalChunk);
-        } else {
-          appendAssistantDelta(finalChunk);
-        }
-      }
-
-      if (isEventStream && sseBuffer.length > 0) {
-        parseEventStreamChunk(`${sseBuffer}\n\n`);
-      }
+      });
 
       flushAssistantContent();
 
       if (shouldPersistConversation) {
         const refreshedConversations = await refreshConversations();
-        if (!activeConversationId && refreshedConversations && refreshedConversations.length > 0) {
-          setActiveConversationId(refreshedConversations[0].id);
+        if (!activeConversationId) {
+          if (liveRunState.conversationId) {
+            setActiveConversationId(liveRunState.conversationId);
+          } else if (refreshedConversations && refreshedConversations.length > 0) {
+            setActiveConversationId(refreshedConversations[0].id);
+          }
         }
       }
     } catch (error) {
@@ -840,12 +755,17 @@ export default function Chat() {
   const selectedSkillName = skills.find((item) => item.code === selectedSkillCode)?.name;
 
   return (
-    <div className="flex-1 flex min-h-0 h-[calc(100vh-80px)] max-h-[calc(100vh-80px)] px-4 md:px-[120px] pb-6 pt-4 gap-6">
+    <div
+      className={cn(
+        'flex-1 flex min-h-0 h-[calc(100vh-80px)] max-h-[calc(100vh-80px)] pb-6 pt-4 gap-5 transition-all duration-300',
+        isCollabPanelOpen ? 'px-4 md:px-6 xl:px-10' : 'px-4 md:px-[120px]',
+      )}
+    >
       <motion.div
         initial={{ opacity: 0, x: -20 }}
         animate={{ opacity: 1, x: 0 }}
         transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-        className="hidden md:flex w-[300px] min-h-0 glass-panel rounded-[18px] flex-col overflow-hidden"
+        className="hidden md:flex w-[268px] xl:w-[288px] min-h-0 glass-panel rounded-[18px] flex-col overflow-hidden shrink-0"
       >
         <div className="p-4 border-b border-black/5 dark:border-white/10 transition-colors duration-500 space-y-3">
           <button
@@ -909,12 +829,29 @@ export default function Chat() {
               <p className="font-ui text-[11px] text-gray-text dark:text-white/45 mt-0.5">{selectedSkillName}</p>
             )}
           </div>
-          <button
-            onClick={resetConversation}
-            className="text-[13px] text-gray-text dark:text-white/60 hover:text-black dark:hover:text-white transition-colors"
-          >
-            清空对话
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setIsCollabPanelOpen((prev) => !prev)}
+              className={cn(
+                'hidden lg:inline-flex items-center gap-1.5 rounded-[9px] border px-2.5 py-1.5 font-ui text-[12px] transition-all duration-200',
+                isCollabPanelOpen
+                  ? 'border-black/15 dark:border-white/20 bg-black/[0.06] dark:bg-white/[0.10] text-black dark:text-white'
+                  : 'border-black/8 dark:border-white/12 bg-white/40 dark:bg-black/20 text-gray-text dark:text-white/65 hover:text-black dark:hover:text-white',
+              )}
+              title="切换多 Agent 协作可视化面板"
+            >
+              {isCollabPanelOpen ? <PanelRightClose className="w-3.5 h-3.5" /> : <PanelRightOpen className="w-3.5 h-3.5" />}
+              <span>协作面板</span>
+              {isGenerating && <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />}
+            </button>
+            <button
+              onClick={resetConversation}
+              className="text-[13px] text-gray-text dark:text-white/60 hover:text-black dark:hover:text-white transition-colors"
+            >
+              清空对话
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-6 flex flex-col gap-6 custom-scrollbar">
@@ -949,16 +886,47 @@ export default function Chat() {
                     )}
                   >
                     {msg.role === 'ai' ? (
-                      <div className="prose prose-sm dark:prose-invert max-w-none break-words prose-p:leading-relaxed prose-p:break-words prose-p:[overflow-wrap:anywhere] prose-li:break-words prose-li:[overflow-wrap:anywhere] prose-code:break-all prose-pre:max-w-full prose-pre:overflow-x-auto prose-pre:bg-[#f8f8f8] dark:prose-pre:bg-[#111111] prose-pre:text-black dark:prose-pre:text-white prose-pre:border prose-pre:border-black/5 dark:prose-pre:border-white/10 prose-pre:rounded-[10px] prose-pre:p-4 custom-scrollbar">
-                        {isStreamingMessage ? (
-                          <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
-                            {msg.content}
-                            <span className="inline-block w-1.5 h-4 bg-black/40 dark:bg-white/50 ml-1 animate-pulse align-middle" />
-                          </div>
-                        ) : (
-                          <ReactMarkdown>{msg.content}</ReactMarkdown>
+                      <>
+                        {msg.collabTrace && msg.collabTrace.nodes.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveCollabRun(msg.collabTrace ?? null);
+                              setIsCollabPanelOpen(true);
+                            }}
+                            className="mb-3 flex flex-wrap items-center gap-1.5 rounded-[10px] border border-black/6 dark:border-white/10 bg-black/[0.03] dark:bg-white/[0.05] px-2.5 py-1.5 text-left text-[11px] font-ui text-black/75 dark:text-white/75 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] transition-colors w-full"
+                            title="点击在右侧查看完整协作时间线"
+                          >
+                            <Cpu className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                            <span className="truncate">
+                              {msg.collabTrace.nodes
+                                .filter((n) => n.kind === 'agent')
+                                .map((n) => `${n.agentName.replace(' Agent', '')}${n.score !== undefined ? `(${n.score}分)` : ''}`)
+                                .join(' → ')}
+                            </span>
+                            {msg.collabTrace.totalLatencyMs > 0 && (
+                              <span className="ml-auto font-mono text-[10px] text-gray-text dark:text-white/45 shrink-0">
+                                {formatDuration(msg.collabTrace.totalLatencyMs)}
+                                {msg.collabTrace.totalTokens > 0 ? ` · ${msg.collabTrace.totalTokens} tok` : ''}
+                              </span>
+                            )}
+                          </button>
                         )}
-                      </div>
+                        <div className="prose prose-sm dark:prose-invert max-w-none break-words prose-p:leading-relaxed prose-p:break-words prose-p:[overflow-wrap:anywhere] prose-li:break-words prose-li:[overflow-wrap:anywhere] prose-code:break-all prose-pre:max-w-full prose-pre:overflow-x-auto prose-pre:bg-[#f8f8f8] dark:prose-pre:bg-[#111111] prose-pre:text-black dark:prose-pre:text-white prose-pre:border prose-pre:border-black/5 dark:prose-pre:border-white/10 prose-pre:rounded-[10px] prose-pre:p-4 custom-scrollbar">
+                          {isStreamingMessage ? (
+                            <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+                              {msg.content || (
+                                <span className="text-[13px] text-gray-text dark:text-white/50">
+                                  多 Agent 正在协同思考与审查中...
+                                </span>
+                              )}
+                              <span className="inline-block w-1.5 h-4 bg-black/40 dark:bg-white/50 ml-1 animate-pulse align-middle" />
+                            </div>
+                          ) : (
+                            <ReactMarkdown>{msg.content}</ReactMarkdown>
+                          )}
+                        </div>
+                      </>
                     ) : (
                       <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{msg.content}</div>
                     )}
@@ -1073,7 +1041,10 @@ export default function Chat() {
                         >
                           <div className="flex flex-col gap-1">
                             {skills.map((skill) => {
-                              const isLockedSkill = Boolean(selectedStudyPlanOption || selectedErrorBookOption) && skill.code !== javaTutorSkillCode;
+                              const isLockedSkill =
+                                Boolean(selectedStudyPlanOption || selectedErrorBookOption)
+                                && skill.code !== javaTutorSkillCode
+                                && skill.code !== AUTO_SKILL_CODE;
                               const isActiveSkill = selectedSkillCode === skill.code;
                               return (
                                 <button
@@ -1293,6 +1264,17 @@ export default function Chat() {
           </div>
         </div>
       </motion.div>
+
+      <AnimatePresence>
+        {isCollabPanelOpen && (
+          <AgentCollabPanel
+            activeRun={activeCollabRun}
+            conversationId={activeConversationId}
+            isGenerating={isGenerating}
+            onSelectReplayRun={(replayState) => setActiveCollabRun(replayState)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

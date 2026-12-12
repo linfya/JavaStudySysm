@@ -267,6 +267,95 @@ export interface ChatStreamPayload {
   errorBookContext?: string | null;
 }
 
+export type AgentEventType =
+  | 'run_start'
+  | 'agent_start'
+  | 'tool_call'
+  | 'tool_result'
+  | 'token'
+  | 'agent_end'
+  | 'run_end'
+  | 'error';
+
+export interface AgentEvent {
+  type: AgentEventType;
+  runId?: string;
+  conversationId?: number;
+  agent?: string;
+  agentName?: string;
+  provider?: string;
+  model?: string;
+  content?: string;
+  latencyMs?: number;
+  data?: Record<string, unknown>;
+  timestamp?: number;
+}
+
+export interface ProviderStatus {
+  provider: string;
+  displayName: string;
+  type: string;
+  defaultModel?: string | null;
+  active: boolean;
+}
+
+export interface RoleRouteSnapshot {
+  role: string;
+  displayName: string;
+  responsibility: string;
+  activeProvider?: string | null;
+  activeProviderName?: string | null;
+  activeModel?: string | null;
+  fallbackUsed: boolean;
+}
+
+export interface ModelCatalogSnapshot {
+  defaultProvider: string;
+  providers: ProviderStatus[];
+  roles: RoleRouteSnapshot[];
+}
+
+export interface AgentRunSummary {
+  runId: string;
+  conversationId?: number | null;
+  workflow: string;
+  status: string;
+  inputSummary?: string | null;
+  outputSummary?: string | null;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  latencyMs: number;
+  errorMessage?: string | null;
+  createdAt?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface AgentStepRecord {
+  id: number;
+  seqNo: number;
+  agent: string;
+  agentName?: string | null;
+  stepType: string;
+  provider?: string | null;
+  model?: string | null;
+  fallbackUsed?: boolean;
+  status: string;
+  inputSummary?: string | null;
+  outputSummary?: string | null;
+  detailJson?: string | null;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  latencyMs: number;
+  createdAt?: string | null;
+}
+
+export interface AgentRunDetail {
+  run: AgentRunSummary;
+  steps: AgentStepRecord[];
+}
+
 function isBrowser() {
   return typeof window !== 'undefined';
 }
@@ -599,6 +688,14 @@ export async function deleteConversation(conversationId: number, clientId = getC
 }
 
 export async function openChatStream(payload: ChatStreamPayload, signal?: AbortSignal) {
+  return postStream('/v1/chat/new', payload, signal);
+}
+
+export async function openAgentChatStream(payload: ChatStreamPayload, signal?: AbortSignal) {
+  return postStream('/v1/chat/stream', payload, signal);
+}
+
+async function postStream(path: string, payload: ChatStreamPayload, signal?: AbortSignal) {
   const message = payload.message.trim();
 
   if (!message) {
@@ -614,7 +711,7 @@ export async function openChatStream(payload: ChatStreamPayload, signal?: AbortS
     errorBookContext: payload.errorBookContext ?? undefined,
   };
 
-  const response = await fetch(buildUrl('/v1/chat/new'), {
+  const response = await fetch(buildUrl(path), {
     method: 'POST',
     headers: buildHeaders({
       Accept: 'text/event-stream, text/plain, application/json',
@@ -643,4 +740,20 @@ export async function openChatStream(payload: ChatStreamPayload, signal?: AbortS
   }
 
   return response;
+}
+
+export async function getAgentModels() {
+  return request<ModelCatalogSnapshot>('/v1/agent/models');
+}
+
+export async function listAgentRuns(params?: { conversationId?: number; workflow?: string; limit?: number }) {
+  return request<AgentRunSummary[]>('/v1/agent/runs', {}, {
+    conversationId: params?.conversationId,
+    workflow: params?.workflow,
+    limit: params?.limit ?? 20,
+  });
+}
+
+export async function getAgentRunDetail(runId: string) {
+  return request<AgentRunDetail>(`/v1/agent/runs/${encodeURIComponent(runId)}`);
 }

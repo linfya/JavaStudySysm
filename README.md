@@ -1,6 +1,6 @@
 # JavaStudySysm — 多 AI 协同编排的 Java 学习智能体
 
-基于 **Spring Boot 3 + Spring AI Alibaba + React 19** 构建的 Java 学习辅助平台，包含智能对话、学习计划生成、知识库、在线练习与批改、错题本、收藏与学习仪表盘。
+基于 **Spring Boot 3 + Spring AI Alibaba + React 19** 构建的多 AI 协同编排 Java 学习智能体平台，包含智能多 Agent 协同对话（Router 意图路由 + Tutor / Coder ⇄ Reviewer 审查反思闭环 + Planner / Examiner 专家 + 用户隔离工具调用）、多厂商模型路由（通义千问 / DeepSeek / 智谱 / Kimi）、协作时间线与运行回放可视化、学习计划生成、知识库、在线练习与批改、错题本、收藏与学习仪表盘。
 
 ## 目录结构
 

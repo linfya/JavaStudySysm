@@ -49,9 +49,17 @@ public record AgentEvent(
     }
 
     public static AgentEvent agentStart(String runId, Long conversationId, ModelRouter.ResolvedModel resolved, String summary) {
+        return agentStart(runId, conversationId, resolved, summary, null);
+    }
+
+    public static AgentEvent agentStart(String runId, Long conversationId, ModelRouter.ResolvedModel resolved,
+                                        String summary, Map<String, Object> extra) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("providerDisplayName", resolved.providerDisplayName());
         payload.put("fallbackUsed", resolved.fallbackUsed());
+        if (extra != null) {
+            payload.putAll(extra);
+        }
         return new AgentEvent(
                 TYPE_AGENT_START, runId, conversationId,
                 resolved.role().code(), resolved.role().displayName(),
@@ -95,11 +103,20 @@ public record AgentEvent(
 
     public static AgentEvent agentEnd(String runId, Long conversationId, ModelRouter.ResolvedModel resolved,
                                       String summary, long latencyMs, TokenUsage usage) {
+        return agentEnd(runId, conversationId, resolved, summary, latencyMs, usage, null);
+    }
+
+    public static AgentEvent agentEnd(String runId, Long conversationId, ModelRouter.ResolvedModel resolved,
+                                      String summary, long latencyMs, TokenUsage usage, Map<String, Object> extra) {
         Map<String, Object> payload = new LinkedHashMap<>();
         if (usage != null) {
             payload.putAll(usage.toMap());
         }
+        payload.put("providerDisplayName", resolved.providerDisplayName());
         payload.put("fallbackUsed", resolved.fallbackUsed());
+        if (extra != null) {
+            payload.putAll(extra);
+        }
         return new AgentEvent(
                 TYPE_AGENT_END, runId, conversationId,
                 resolved.role().code(), resolved.role().displayName(),

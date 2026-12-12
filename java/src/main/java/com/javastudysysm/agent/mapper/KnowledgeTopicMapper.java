@@ -43,4 +43,17 @@ public interface KnowledgeTopicMapper extends BaseMapper<KnowledgeTopicEntity> {
             WHERE id = #{id} AND deleted = 0
             """)
     int increaseViewCount(@Param("id") Long id);
+
+    @Select("""
+            SELECT t.id, t.category_id, t.title, t.summary, t.content_markdown, t.difficulty, t.source_type, t.estimated_minutes, t.view_count, t.created_at, t.updated_at, t.deleted
+            FROM knowledge_topic t
+            INNER JOIN knowledge_category c ON c.id = t.category_id
+            WHERE c.status = 'ENABLED' AND c.deleted = 0 AND t.deleted = 0
+              AND (t.title LIKE CONCAT('%', #{keyword}, '%')
+                   OR t.summary LIKE CONCAT('%', #{keyword}, '%')
+                   OR t.content_markdown LIKE CONCAT('%', #{keyword}, '%'))
+            ORDER BY t.view_count DESC, t.id ASC
+            LIMIT #{limit}
+            """)
+    List<KnowledgeTopicEntity> searchByKeyword(@Param("keyword") String keyword, @Param("limit") int limit);
 }

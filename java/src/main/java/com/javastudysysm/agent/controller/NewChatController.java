@@ -53,10 +53,13 @@ public class NewChatController {
     @GetMapping("/skills")
     public ApiResponse<List<ChatSkillItem>> listSkills() {
         return ApiResponse.success(List.of(
+                new ChatSkillItem("auto", "智能协同", "由 Router 自动识别意图并调度多 Agent 协同（代码任务自动触发 Reviewer 审查）", ""),
                 new ChatSkillItem("java-tutor", "Java 导学", "用于 Java 学习问答、知识讲解与概念梳理", "请以 Java 学习导师的身份回答："),
-                new ChatSkillItem("code-generate", "代码生成", "根据需求生成可运行的 Java 代码", "请帮我生成 Java 代码："),
-                new ChatSkillItem("code-fix", "代码纠错", "定位报错原因并给出修复方案", "请帮我分析并修复下面的代码问题："),
-                new ChatSkillItem("code-optimize", "代码优化", "从可读性、性能和健壮性角度优化代码", "请帮我优化下面的 Java 代码：")
+                new ChatSkillItem("code-generate", "代码生成", "生成可运行 Java 代码，并自动经过 Reviewer 审查把关", "请帮我生成 Java 代码："),
+                new ChatSkillItem("code-fix", "代码纠错", "定位报错根因并给出修复方案，附 Reviewer 质量审查", "请帮我分析并修复下面的代码问题："),
+                new ChatSkillItem("code-optimize", "代码优化", "从可读性、性能和健壮性优化代码，附 Reviewer 审查", "请帮我优化下面的 Java 代码："),
+                new ChatSkillItem("planner-chat", "规划顾问", "结合当前学习计划与错题进度给出个性化学习建议", "请帮我规划 Java 学习路线："),
+                new ChatSkillItem("examiner-chat", "出题自测", "结合薄弱错题和知识点现场出题并点评作答", "请给我出几道 Java 练习题：")
         ));
     }
 
