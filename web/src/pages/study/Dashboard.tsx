@@ -14,10 +14,13 @@ import {
 } from 'lucide-react';
 import {
   getErrorMessage,
+  getLearnerProfile,
   getStudyDashboard,
   type DashboardData,
   type DashboardModule,
+  type LearnerProfile,
 } from '@/lib/api';
+import MasteryRadarSection from '@/components/MasteryRadarSection';
 
 const statIconMap = {
   clock: Clock,
@@ -66,6 +69,7 @@ const defaultStudyModules: DashboardModule[] = [
 
 export default function StudyDashboard() {
   const [data, setData] = useState<DashboardData | null>(null);
+  const [profile, setProfile] = useState<LearnerProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -77,9 +81,13 @@ export default function StudyDashboard() {
       setErrorMessage('');
 
       try {
-        const result = await getStudyDashboard();
+        const [result, profileResult] = await Promise.all([
+          getStudyDashboard(),
+          getLearnerProfile().catch(() => null),
+        ]);
         if (!cancelled) {
           setData(result);
+          setProfile(profileResult);
         }
       } catch (error) {
         if (!cancelled) {
@@ -166,6 +174,8 @@ export default function StudyDashboard() {
                 );
               })}
         </div>
+
+        <MasteryRadarSection profile={profile} isLoading={isLoading} />
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
           {isLoading

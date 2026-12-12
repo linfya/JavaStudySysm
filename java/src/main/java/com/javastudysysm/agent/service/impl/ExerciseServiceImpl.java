@@ -19,6 +19,7 @@ import com.javastudysysm.agent.mapper.ErrorBookItemMapper;
 import com.javastudysysm.agent.mapper.ExerciseQuestionMapper;
 import com.javastudysysm.agent.mapper.ExerciseSubmissionMapper;
 import com.javastudysysm.agent.service.ExerciseService;
+import com.javastudysysm.agent.service.LearnerMasteryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ResponseEntity;
@@ -57,6 +58,7 @@ public class ExerciseServiceImpl implements ExerciseService {
     private final ErrorBookItemMapper errorBookItemMapper;
     private final ModelRouter modelRouter;
     private final AgentTraceService agentTraceService;
+    private final LearnerMasteryService learnerMasteryService;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
 
@@ -121,6 +123,12 @@ public class ExerciseServiceImpl implements ExerciseService {
         if (submission == null) {
             throw new BusinessException("提交练习失败");
         }
+
+        // 同步更新学习者对应知识点的掌握度与遗忘曲线复习时间
+        learnerMasteryService.recordExerciseOutcome(
+                userId, question.getCategoryCode(), question.getTitle(),
+                evaluationResult.score(), evaluationResult.correct()
+        );
 
         ErrorBookItemEntity errorBookItem = errorBookItemMapper.selectBySubmissionIdAndUserId(submission.getId(), userId);
         return ExerciseEvaluationResponse.builder()

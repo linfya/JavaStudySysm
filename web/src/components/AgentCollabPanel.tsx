@@ -85,6 +85,7 @@ const WORKFLOW_LABEL: Record<string, string> = {
   CHAT: '多 Agent 对话',
   STUDY_PLAN: '学习计划生成',
   EXERCISE_GRADING: '练习题批改',
+  PROFILE_UPDATE: '学习画像更新',
 };
 
 function NodeStatusIcon({ status }: { status: AgentTimelineNode['status'] }) {

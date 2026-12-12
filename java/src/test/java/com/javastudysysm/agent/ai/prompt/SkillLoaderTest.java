@@ -16,7 +16,7 @@ class SkillLoaderTest {
 
         assertThat(loader.all().keySet())
                 .contains("java-tutor", "code-generate", "code-fix", "code-optimize",
-                        "router", "reviewer", "planner-chat", "examiner-chat");
+                        "router", "reviewer", "planner-chat", "examiner-chat", "profiler");
         assertThat(loader.getPrompt("java-tutor"))
                 .contains("Java 学习智能体")
                 .doesNotContain("/star")

@@ -1,5 +1,6 @@
 package com.javastudysysm.agent.ai.orchestration;
 
+import com.javastudysysm.agent.ai.agents.ProfilerAgent;
 import com.javastudysysm.agent.ai.agents.ReviewResult;
 import com.javastudysysm.agent.ai.agents.ReviewerAgent;
 import com.javastudysysm.agent.ai.agents.RouteDecision;
@@ -58,6 +59,7 @@ public class ChatOrchestrator {
 
     private final RouterAgent routerAgent;
     private final ReviewerAgent reviewerAgent;
+    private final ProfilerAgent profilerAgent;
     private final ModelRouter modelRouter;
     private final SkillLoader skillLoader;
     private final LearnerContextTools learnerContextTools;
@@ -203,6 +205,9 @@ public class ChatOrchestrator {
                 runContext.elapsedMs(), runContext.getTotalUsage()
         ));
         sink.complete();
+
+        // 对话完成后异步触发 Profiler Agent 更新学习者知识点掌握度画像（不阻塞主响应）
+        profilerAgent.profileConversationAsync(req.userId(), conversationId, req.question(), finalContent.toString());
     }
 
     /**

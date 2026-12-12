@@ -3,19 +3,19 @@ package com.javastudysysm.agent.ai.tools;
 import com.javastudysysm.agent.ai.core.AgentEvent;
 import com.javastudysysm.agent.ai.core.TokenUsage;
 import com.javastudysysm.agent.ai.model.ModelRouter;
+import com.javastudysysm.agent.ai.rag.KnowledgeRagService;
 import com.javastudysysm.agent.ai.trace.AgentTraceService;
 import com.javastudysysm.agent.entity.ErrorBookItemEntity;
 import com.javastudysysm.agent.entity.ExerciseQuestionEntity;
-import com.javastudysysm.agent.entity.KnowledgeTopicEntity;
 import com.javastudysysm.agent.entity.StudyPlanEntity;
 import com.javastudysysm.agent.entity.StudyPlanPhaseEntity;
 import com.javastudysysm.agent.entity.StudyPlanTaskEntity;
 import com.javastudysysm.agent.mapper.ErrorBookItemMapper;
 import com.javastudysysm.agent.mapper.ExerciseQuestionMapper;
-import com.javastudysysm.agent.mapper.KnowledgeTopicMapper;
 import com.javastudysysm.agent.mapper.StudyPlanMapper;
 import com.javastudysysm.agent.mapper.StudyPlanPhaseMapper;
 import com.javastudysysm.agent.mapper.StudyPlanTaskMapper;
+import com.javastudysysm.agent.service.LearnerMasteryService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.model.ToolContext;
@@ -52,7 +52,8 @@ public class LearnerContextTools {
     private final StudyPlanTaskMapper studyPlanTaskMapper;
     private final ErrorBookItemMapper errorBookItemMapper;
     private final ExerciseQuestionMapper exerciseQuestionMapper;
-    private final KnowledgeTopicMapper knowledgeTopicMapper;
+    private final KnowledgeRagService knowledgeRagService;
+    private final LearnerMasteryService learnerMasteryService;
     private final AgentTraceService agentTraceService;
 
     @Tool(name = "getCurrentStudyPlan", description = "查询当前登录用户正在进行中的 Java 学习计划、当前阶段与待完成任务")
@@ -116,36 +117,44 @@ public class LearnerContextTools {
         });
     }
 
-    @Tool(name = "searchKnowledgeTopics", description = "按关键词检索平台内置 Java 知识库条目，获取权威概念定义与要点")
+    @Tool(name = "searchKnowledgeTopics", description = "基于 Redis Stack 向量 RAG（带关键词降级）语义检索平台 Java 知识库，返回带来源标注的知识片段")
     public String searchKnowledgeTopics(
-            @ToolParam(description = "检索关键词，例如 HashMap、线程池、JVM、Spring、反射") String keyword,
+            @ToolParam(description = "检索问题或关键词，例如 HashMap 扩容机制、线程池核心参数、JVM 垃圾回收") String keyword,
             ToolContext toolContext) {
         String normalized = StringUtils.hasText(keyword) ? keyword.trim() : "";
-        return executeTool("searchKnowledgeTopics", Map.of("keyword", normalized), toolContext, () -> {
+        return executeTool("searchKnowledgeTopics", Map.of("query", normalized), toolContext, () -> {
             if (!StringUtils.hasText(normalized)) {
-                return "请提供有效的检索关键词。";
+                return "请提供有效的检索问题或关键词。";
             }
-            List<KnowledgeTopicEntity> topics = knowledgeTopicMapper.searchByKeyword(normalized, 3);
-            if (topics.isEmpty()) {
-                return "平台知识库中未检索到与“" + normalized + "”直接匹配的条目。";
+            List<KnowledgeRagService.RetrievedChunk> chunks = knowledgeRagService.search(normalized, 3);
+            if (chunks.isEmpty()) {
+                return "平台知识库中未检索到与“" + normalized + "”相关的知识片段。";
             }
-            StringBuilder sb = new StringBuilder("命中知识库条目：\n");
-            for (KnowledgeTopicEntity topic : topics) {
-                sb.append("### ").append(topic.getTitle());
-                if (StringUtils.hasText(topic.getDifficulty())) {
-                    sb.append("（难度：").append(topic.getDifficulty()).append("）");
-                }
-                sb.append('\n');
-                if (StringUtils.hasText(topic.getSummary())) {
-                    sb.append("摘要：").append(topic.getSummary()).append('\n');
-                }
-                String content = topic.getContentMarkdown();
-                if (StringUtils.hasText(content)) {
-                    String snippet = content.length() > 500 ? content.substring(0, 500) + "..." : content;
-                    sb.append(snippet).append("\n\n");
+            StringBuilder sb = new StringBuilder("命中知识库参考片段（请在回答中适当引用来源标题）：\n");
+            for (int i = 0; i < chunks.size(); i++) {
+                KnowledgeRagService.RetrievedChunk chunk = chunks.get(i);
+                String mode = "vector".equals(chunk.source()) ? "向量语义检索" : "关键词检索";
+                sb.append(String.format("### [%d] %s（%s%s）\n",
+                        i + 1,
+                        chunk.title(),
+                        mode,
+                        chunk.score() != null ? String.format("，相关度 %.2f", chunk.score()) : ""));
+                if (StringUtils.hasText(chunk.content())) {
+                    sb.append(chunk.content().trim()).append("\n\n");
                 }
             }
             return sb.toString();
+        });
+    }
+
+    @Tool(name = "getLearnerMasteryProfile", description = "查询当前登录用户的 Java 知识点掌握度画像、薄弱环节与待复习知识点")
+    public String getLearnerMasteryProfile(
+            @ToolParam(description = "返回的薄弱知识点条数，建议 4 到 6") Integer limit,
+            ToolContext toolContext) {
+        int safeLimit = limit == null ? 5 : Math.max(1, Math.min(limit, 8));
+        return executeTool("getLearnerMasteryProfile", Map.of("limit", safeLimit), toolContext, () -> {
+            Long userId = requireUserId(toolContext);
+            return learnerMasteryService.buildProfileTextForAgent(userId, safeLimit);
         });
     }
 

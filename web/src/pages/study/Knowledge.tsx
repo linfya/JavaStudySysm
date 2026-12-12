@@ -1,17 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { BookOpen, ChevronRight, Bookmark, Code2 } from 'lucide-react';
+import { BookOpen, ChevronRight, Bookmark, Code2, Database, RefreshCw, Search, Sparkles } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { cn } from '@/lib/utils';
 import {
   createCollection,
   getErrorMessage,
   getKnowledgeTopicDetail,
+  getRagStatus,
   listKnowledgeCategories,
   listKnowledgeTopics,
+  reindexKnowledgeBase,
+  searchKnowledgeRag,
   type KnowledgeCategory,
   type KnowledgeTopicDetail,
   type KnowledgeTopicSummary,
+  type RagStatus,
+  type RetrievedChunk,
 } from '@/lib/api';
 
 export default function KnowledgeBase() {
@@ -25,6 +30,12 @@ export default function KnowledgeBase() {
   const [isDetailLoading, setIsDetailLoading] = useState(false);
   const [isCollecting, setIsCollecting] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
+  const [isReindexing, setIsReindexing] = useState(false);
+  const [ragMessage, setRagMessage] = useState('');
+  const [ragQuery, setRagQuery] = useState('');
+  const [isSearchingRag, setIsSearchingRag] = useState(false);
+  const [ragResults, setRagResults] = useState<RetrievedChunk[] | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,6 +65,11 @@ export default function KnowledgeBase() {
     };
 
     void loadCategories();
+    void getRagStatus().then((res) => {
+      if (!cancelled) {
+        setRagStatus(res);
+      }
+    }).catch(() => {});
 
     return () => {
       cancelled = true;
@@ -165,10 +181,172 @@ export default function KnowledgeBase() {
     }
   };
 
+  const handleReindexRag = async () => {
+    if (isReindexing) {
+      return;
+    }
+    setIsReindexing(true);
+    setRagMessage('');
+    setErrorMessage('');
+    try {
+      const result = await reindexKnowledgeBase();
+      setRagMessage(`${result.message}（已切片 ${result.indexedTopics}/${result.totalTopics} 篇，共 ${result.totalChunks} 个向量块）`);
+      const freshStatus = await getRagStatus();
+      setRagStatus(freshStatus);
+    } catch (error) {
+      setErrorMessage(getErrorMessage(error, '向量知识库同步失败'));
+    } finally {
+      setIsReindexing(false);
+    }
+  };
+
+  const handleRagSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = ragQuery.trim();
+    if (!q || isSearchingRag) {
+      return;
+    }
+    setIsSearchingRag(true);
+    setErrorMessage('');
+    try {
+      const chunks = await searchKnowledgeRag(q, 4);
+      setRagResults(chunks);
+    } catch (error) {
+      setErrorMessage(getErrorMessage(error, '语义检索失败'));
+    } finally {
+      setIsSearchingRag(false);
+    }
+  };
+
   const showEmptyTopics = !isTopicLoading && topics.length === 0;
 
   return (
-    <div className="flex-1 flex flex-col px-4 md:px-[120px] py-8 min-h-[calc(100vh-80px)]">
+    <div className="flex-1 flex flex-col px-4 md:px-[120px] py-8 min-h-[calc(100vh-80px)] gap-5">
+      {/* Redis Stack RAG 向量索引状态与语义检索栏 */}
+      <div className="w-full max-w-7xl mx-auto glass-panel rounded-[16px] p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-[9px] bg-indigo-500/12 border border-indigo-500/20 px-2.5 py-1 text-[12px] font-ui font-medium text-indigo-700 dark:text-indigo-300">
+              <Database className="w-3.5 h-3.5" />
+              Redis Stack RAG 知识库
+            </span>
+            {ragStatus && (
+              <>
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-ui',
+                    ragStatus.vectorStoreReady
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'w-1.5 h-1.5 rounded-full',
+                      ragStatus.vectorStoreReady ? 'bg-emerald-500' : 'bg-amber-500',
+                    )}
+                  />
+                  {ragStatus.vectorStoreReady ? `向量引擎就绪 (${ragStatus.embeddingModel})` : '关键词降级模式'}
+                </span>
+                <span className="text-[12px] font-mono text-gray-text dark:text-white/55">
+                  已索引 {ragStatus.indexedTopics}/{ragStatus.totalTopics} 篇 · {ragStatus.totalChunks} 切片
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <form onSubmit={(e) => void handleRagSearch(e)} className="flex items-center gap-1.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-gray-text dark:text-white/45 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={ragQuery}
+                  onChange={(e) => setRagQuery(e.target.value)}
+                  placeholder="语义检索知识点，例如：HashMap 扩容..."
+                  className="h-9 w-[220px] sm:w-[270px] rounded-[10px] border border-black/10 dark:border-white/12 bg-white/70 dark:bg-black/30 pl-8 pr-3 text-[13px] text-black dark:text-white placeholder:text-gray-text/55 outline-none focus:border-indigo-500/50"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSearchingRag || !ragQuery.trim()}
+                className="h-9 px-3 rounded-[10px] bg-black dark:bg-white text-white dark:text-black text-[12px] font-ui disabled:opacity-50"
+              >
+                {isSearchingRag ? '检索中...' : 'RAG 检索'}
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => void handleReindexRag()}
+              disabled={isReindexing}
+              className="h-9 px-3 rounded-[10px] border border-black/10 dark:border-white/15 bg-white/60 dark:bg-white/[0.06] hover:bg-white/90 dark:hover:bg-white/12 text-[12px] font-ui text-black dark:text-white inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <RefreshCw className={cn('w-3.5 h-3.5', isReindexing && 'animate-spin')} />
+              {isReindexing ? '向量化同步中...' : '同步向量索引'}
+            </button>
+          </div>
+        </div>
+
+        {ragMessage && (
+          <div className="rounded-[10px] bg-emerald-500/10 border border-emerald-500/20 px-3 py-2 text-[12px] text-emerald-700 dark:text-emerald-300">
+            {ragMessage}
+          </div>
+        )}
+
+        {ragResults && (
+          <div className="pt-2 border-t border-black/5 dark:border-white/10 space-y-2">
+            <div className="flex items-center justify-between text-[12px] font-ui text-gray-text dark:text-white/55">
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+                检索命中 {ragResults.length} 个知识片段
+              </span>
+              <button
+                type="button"
+                onClick={() => setRagResults(null)}
+                className="hover:text-black dark:hover:text-white"
+              >
+                收起结果
+              </button>
+            </div>
+            {ragResults.length === 0 ? (
+              <div className="text-[12px] text-gray-text dark:text-white/45 py-2">
+                未找到匹配片段（请先点击右侧「同步向量索引」或更换关键词）
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {ragResults.map((chunk, idx) => (
+                  <button
+                    key={`${chunk.topicId ?? 'c'}-${idx}`}
+                    type="button"
+                    onClick={() => {
+                      if (chunk.topicId) {
+                        setActiveItem(chunk.topicId);
+                      }
+                    }}
+                    className="text-left rounded-[11px] border border-black/6 dark:border-white/10 bg-white/60 dark:bg-white/[0.04] hover:bg-white/90 dark:hover:bg-white/[0.08] p-3 space-y-1 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-ui font-medium text-[13px] text-black dark:text-white truncate">
+                        {chunk.title}
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 shrink-0">
+                        {chunk.source === 'vector'
+                          ? `向量 ${chunk.score ? chunk.score.toFixed(2) : ''}`
+                          : '关键词'}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-gray-text dark:text-white/60 line-clamp-2 leading-relaxed">
+                      {chunk.content}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="w-full max-w-7xl mx-auto flex flex-col md:flex-row gap-6">
         <motion.div
           initial={{ opacity: 0, x: -20 }}

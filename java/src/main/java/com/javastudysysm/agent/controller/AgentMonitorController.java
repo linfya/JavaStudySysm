@@ -1,14 +1,18 @@
 package com.javastudysysm.agent.controller;
 
 import com.javastudysysm.agent.ai.model.ModelRouter;
+import com.javastudysysm.agent.ai.rag.KnowledgeRagService;
 import com.javastudysysm.agent.ai.trace.AgentTraceService;
 import com.javastudysysm.agent.dto.agent.AgentRunDetailResponse;
 import com.javastudysysm.agent.dto.agent.AgentRunSummaryResponse;
+import com.javastudysysm.agent.dto.agent.LearnerProfileResponse;
 import com.javastudysysm.agent.dto.common.ApiResponse;
 import com.javastudysysm.agent.service.AuthService;
+import com.javastudysysm.agent.service.LearnerMasteryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,6 +29,8 @@ public class AgentMonitorController {
 
     private final ModelRouter modelRouter;
     private final AgentTraceService agentTraceService;
+    private final LearnerMasteryService learnerMasteryService;
+    private final KnowledgeRagService knowledgeRagService;
     private final AuthService authService;
 
     /**
@@ -54,5 +60,40 @@ public class AgentMonitorController {
     public ApiResponse<AgentRunDetailResponse> getRunDetail(@PathVariable String runId) {
         Long userId = authService.getCurrentSession().getUserId();
         return ApiResponse.success(agentTraceService.getRunDetail(userId, runId));
+    }
+
+    /**
+     * 查询当前学习者的知识点掌握度画像与复习推荐（雷达图数据源）。
+     */
+    @GetMapping("/profile")
+    public ApiResponse<LearnerProfileResponse> getLearnerProfile() {
+        Long userId = authService.getCurrentSession().getUserId();
+        return ApiResponse.success(learnerMasteryService.getLearnerProfile(userId));
+    }
+
+    /**
+     * 查询 Redis Stack RAG 向量知识库索引状态。
+     */
+    @GetMapping("/rag/status")
+    public ApiResponse<KnowledgeRagService.RagStatus> getRagStatus() {
+        return ApiResponse.success(knowledgeRagService.getStatus());
+    }
+
+    /**
+     * 一键将知识库有效条目切片并同步到 Redis Stack 向量索引。
+     */
+    @PostMapping("/rag/reindex")
+    public ApiResponse<KnowledgeRagService.ReindexResult> reindexKnowledgeBase() {
+        return ApiResponse.success(knowledgeRagService.reindexAllTopics());
+    }
+
+    /**
+     * 语义检索预览接口（用于前端知识库 RAG 搜索与答辩演示）。
+     */
+    @GetMapping("/rag/search")
+    public ApiResponse<List<KnowledgeRagService.RetrievedChunk>> searchKnowledgeRag(
+            @RequestParam("query") String query,
+            @RequestParam(value = "topK", defaultValue = "4") int topK) {
+        return ApiResponse.success(knowledgeRagService.search(query, topK));
     }
 }

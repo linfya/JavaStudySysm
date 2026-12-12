@@ -103,6 +103,14 @@ app:
         provider: dashscope
         model: qwen-turbo
         temperature: 0.1
+  rag:
+    enabled: ${APP_RAG_ENABLED:true}
+    index-name: ${APP_RAG_INDEX_NAME:idx:java_knowledge}
+    key-prefix: ${APP_RAG_KEY_PREFIX:rag:knowledge:}
+    embedding-model: ${APP_RAG_EMBEDDING_MODEL:text-embedding-v3}
+    embedding-dimensions: ${APP_RAG_EMBEDDING_DIMENSIONS:1024}
+    similarity-threshold: 0.45
+    top-k: 4
   chat:
     max-history-messages: 20
     assistant-name: Java 学习智能体

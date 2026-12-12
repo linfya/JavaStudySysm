@@ -1,5 +1,6 @@
 package com.javastudysysm.agent.ai.orchestration;
 
+import com.javastudysysm.agent.ai.agents.ProfilerAgent;
 import com.javastudysysm.agent.ai.agents.ReviewResult;
 import com.javastudysysm.agent.ai.agents.ReviewerAgent;
 import com.javastudysysm.agent.ai.agents.RouteDecision;
@@ -39,6 +40,7 @@ class ChatOrchestratorTest {
     void shouldRunCoderReviewerRevisionLoopWhenFirstRoundRejected() throws Exception {
         RouterAgent routerAgent = Mockito.mock(RouterAgent.class);
         ReviewerAgent reviewerAgent = Mockito.mock(ReviewerAgent.class);
+        ProfilerAgent profilerAgent = Mockito.mock(ProfilerAgent.class);
         ModelRouter modelRouter = Mockito.mock(ModelRouter.class);
         LearnerContextTools tools = Mockito.mock(LearnerContextTools.class);
         AgentTraceService traceService = new AgentTraceService(
@@ -76,7 +78,7 @@ class ChatOrchestratorTest {
 
         AsyncTaskExecutor executor = new SimpleAsyncTaskExecutor();
         ChatOrchestrator orchestrator = new ChatOrchestrator(
-                routerAgent, reviewerAgent, modelRouter, skillLoader, tools, traceService, executor
+                routerAgent, reviewerAgent, profilerAgent, modelRouter, skillLoader, tools, traceService, executor
         );
 
         AtomicReference<String> persistedContent = new AtomicReference<>();
@@ -114,6 +116,7 @@ class ChatOrchestratorTest {
     void shouldSkipSecondRoundWhenReviewerApprovesFirstDraft() throws Exception {
         RouterAgent routerAgent = Mockito.mock(RouterAgent.class);
         ReviewerAgent reviewerAgent = Mockito.mock(ReviewerAgent.class);
+        ProfilerAgent profilerAgent = Mockito.mock(ProfilerAgent.class);
         ModelRouter modelRouter = Mockito.mock(ModelRouter.class);
         LearnerContextTools tools = Mockito.mock(LearnerContextTools.class);
         AgentTraceService traceService = new AgentTraceService(
@@ -145,7 +148,7 @@ class ChatOrchestratorTest {
                 .thenReturn(new ReviewerAgent.ReviewOutcome(approved, reviewerResolved, TokenUsage.ZERO, 150L, false));
 
         ChatOrchestrator orchestrator = new ChatOrchestrator(
-                routerAgent, reviewerAgent, modelRouter, skillLoader, tools, traceService, new SimpleAsyncTaskExecutor()
+                routerAgent, reviewerAgent, profilerAgent, modelRouter, skillLoader, tools, traceService, new SimpleAsyncTaskExecutor()
         );
 
         AtomicReference<String> persistedContent = new AtomicReference<>();

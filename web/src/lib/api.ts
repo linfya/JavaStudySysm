@@ -356,6 +356,68 @@ export interface AgentRunDetail {
   steps: AgentStepRecord[];
 }
 
+export interface KnowledgeMasteryItem {
+  pointId: number;
+  code: string;
+  name: string;
+  categoryCode: string;
+  description?: string | null;
+  masteryPercent: number;
+  masteryScore: number;
+  evidenceCount: number;
+  correctCount: number;
+  wrongCount: number;
+  lastEvidenceSummary?: string | null;
+  lastPracticedAt?: string | null;
+  nextReviewAt?: string | null;
+  dueForReview: boolean;
+}
+
+export interface ReviewRecommendation {
+  code: string;
+  name: string;
+  masteryPercent: number;
+  reason: string;
+  suggestedAction: string;
+}
+
+export interface LearnerProfile {
+  overallMasteryPercent: number;
+  totalPoints: number;
+  practicedPoints: number;
+  masteredPoints: number;
+  dueReviewCount: number;
+  items: KnowledgeMasteryItem[];
+  recommendations: ReviewRecommendation[];
+}
+
+export interface RagStatus {
+  vectorStoreReady: boolean;
+  statusMessage: string;
+  indexName: string;
+  embeddingModel: string;
+  totalTopics: number;
+  indexedTopics: number;
+  totalChunks: number;
+}
+
+export interface RagReindexResult {
+  totalTopics: number;
+  indexedTopics: number;
+  totalChunks: number;
+  vectorIndexed: boolean;
+  message: string;
+}
+
+export interface RetrievedChunk {
+  topicId?: number | null;
+  title: string;
+  difficulty?: string | null;
+  content: string;
+  score?: number | null;
+  source: 'vector' | 'keyword' | string;
+}
+
 function isBrowser() {
   return typeof window !== 'undefined';
 }
@@ -756,4 +818,22 @@ export async function listAgentRuns(params?: { conversationId?: number; workflow
 
 export async function getAgentRunDetail(runId: string) {
   return request<AgentRunDetail>(`/v1/agent/runs/${encodeURIComponent(runId)}`);
+}
+
+export async function getLearnerProfile() {
+  return request<LearnerProfile>('/v1/agent/profile');
+}
+
+export async function getRagStatus() {
+  return request<RagStatus>('/v1/agent/rag/status');
+}
+
+export async function reindexKnowledgeBase() {
+  return request<RagReindexResult>('/v1/agent/rag/reindex', {
+    method: 'POST',
+  });
+}
+
+export async function searchKnowledgeRag(query: string, topK = 4) {
+  return request<RetrievedChunk[]>('/v1/agent/rag/search', {}, { query, topK });
 }
