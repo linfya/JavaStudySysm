@@ -122,6 +122,7 @@ public class LearnerMasteryService {
 
     /**
      * 应用一次知识点掌握度观测（可来自 Profiler Agent 异步评估或练习题即时批改）。
+     * 采用数据库原子 Upsert，消除并发更新同一知识点时的唯一索引冲突。
      */
     public void applyObservation(Long userId, String knowledgeCode, double delta, boolean positive, String summary) {
         if (userId == null || !StringUtils.hasText(knowledgeCode)) {
@@ -132,38 +133,23 @@ public class LearnerMasteryService {
             if (point == null) {
                 return;
             }
-            LearnerMasteryEntity existing = learnerMasteryMapper.selectByUserAndPoint(userId, point.getId());
             LocalDateTime now = LocalDateTime.now();
-
-            double current = existing != null && existing.getMastery() != null
-                    ? existing.getMastery().doubleValue()
-                    : INITIAL_MASTERY;
             double boundedDelta = Math.max(-0.20, Math.min(0.20, delta));
-            double nextMastery = Math.max(MIN_MASTERY, Math.min(MAX_MASTERY, current + boundedDelta));
-            LocalDateTime nextReviewAt = computeNextReviewAt(now, nextMastery, positive);
+            double initialMastery = Math.max(MIN_MASTERY, Math.min(MAX_MASTERY, INITIAL_MASTERY + boundedDelta));
+            LocalDateTime initialNextReviewAt = computeNextReviewAt(now, initialMastery, positive);
 
-            if (existing == null) {
-                LearnerMasteryEntity entity = new LearnerMasteryEntity();
-                entity.setUserId(userId);
-                entity.setKnowledgePointId(point.getId());
-                entity.setMastery(toDecimal(nextMastery));
-                entity.setEvidenceCount(1);
-                entity.setCorrectCount(positive ? 1 : 0);
-                entity.setWrongCount(positive ? 0 : 1);
-                entity.setLastEvidenceSummary(abbreviate(summary, 280));
-                entity.setLastPracticedAt(now);
-                entity.setNextReviewAt(nextReviewAt);
-                learnerMasteryMapper.insert(entity);
-            } else {
-                existing.setMastery(toDecimal(nextMastery));
-                existing.setEvidenceCount((existing.getEvidenceCount() == null ? 0 : existing.getEvidenceCount()) + 1);
-                existing.setCorrectCount((existing.getCorrectCount() == null ? 0 : existing.getCorrectCount()) + (positive ? 1 : 0));
-                existing.setWrongCount((existing.getWrongCount() == null ? 0 : existing.getWrongCount()) + (positive ? 0 : 1));
-                existing.setLastEvidenceSummary(abbreviate(summary, 280));
-                existing.setLastPracticedAt(now);
-                existing.setNextReviewAt(nextReviewAt);
-                learnerMasteryMapper.updateById(existing);
-            }
+            learnerMasteryMapper.upsertObservation(
+                    userId,
+                    point.getId(),
+                    toDecimal(initialMastery),
+                    toDecimal(boundedDelta),
+                    positive,
+                    positive ? 1 : 0,
+                    positive ? 0 : 1,
+                    abbreviate(summary, 280),
+                    now,
+                    initialNextReviewAt
+            );
         } catch (Exception ex) {
             log.warn("更新知识点掌握度失败，userId={}, code={}：{}", userId, knowledgeCode, ex.getMessage());
         }

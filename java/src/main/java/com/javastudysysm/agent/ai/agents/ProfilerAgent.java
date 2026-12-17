@@ -33,7 +33,7 @@ public class ProfilerAgent {
     private final SkillLoader skillLoader;
     private final LearnerMasteryService learnerMasteryService;
     private final AgentTraceService agentTraceService;
-    @Qualifier("mvcTaskExecutor")
+    @Qualifier("agentAsyncExecutor")
     private final AsyncTaskExecutor taskExecutor;
 
     public void profileConversationAsync(Long userId, Long conversationId, String question, String assistantAnswer) {

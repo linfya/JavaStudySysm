@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   ArrowRight,
@@ -59,6 +59,8 @@ const WORKFLOW_LABEL: Record<string, string> = {
 };
 
 export default function AgentStudio() {
+  const [searchParams] = useSearchParams();
+  const initialRunId = searchParams.get('runId');
   const [models, setModels] = useState<ModelCatalogSnapshot | null>(null);
   const [ragStatus, setRagStatus] = useState<RagStatus | null>(null);
   const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
@@ -83,9 +85,10 @@ export default function AgentStudio() {
       setRagStatus(ragRes);
       setSandboxStatus(sandboxRes);
       setRuns(runRes);
-      if (runRes.length > 0) {
-        const detail = await getAgentRunDetail(runRes[0].runId);
-        setSelectedRun(runDetailToLiveState(detail));
+      const targetRunId = initialRunId || runRes[0]?.runId;
+      if (targetRunId) {
+        const detail = await getAgentRunDetail(targetRunId).catch(() => null);
+        setSelectedRun(detail ? runDetailToLiveState(detail) : null);
       } else {
         setSelectedRun(null);
       }
@@ -94,7 +97,7 @@ export default function AgentStudio() {
     } finally {
       setLoading(false);
     }
-  }, [workflowFilter]);
+  }, [workflowFilter, initialRunId]);
 
   useEffect(() => {
     void loadAll(workflowFilter);
@@ -206,15 +209,25 @@ export default function AgentStudio() {
           <div className="glass-panel rounded-[16px] p-5 space-y-2">
             <div className="flex items-center justify-between text-gray-text dark:text-white/55 text-[12px] font-ui">
               <span className="inline-flex items-center gap-1.5"><Terminal className="w-4 h-4 text-emerald-500" /> Java 安全代码沙箱</span>
-              <span className={sandboxStatus?.dockerAvailable ? 'text-emerald-600 dark:text-emerald-300' : 'text-amber-600 dark:text-amber-300'}>
-                {sandboxStatus?.dockerAvailable ? 'Docker 隔离' : 'JDK 受限沙箱'}
+              <span
+                className={
+                  sandboxStatus?.dockerAvailable && sandboxStatus?.imageReady
+                    ? 'text-emerald-600 dark:text-emerald-300'
+                    : 'text-amber-600 dark:text-amber-300'
+                }
+              >
+                {sandboxStatus?.dockerAvailable
+                  ? (sandboxStatus.imageReady ? 'Docker 隔离就绪' : '缺少 Docker 镜像')
+                  : 'JDK 受限沙箱'}
               </span>
             </div>
             <div className="font-display font-bold text-[22px] text-black dark:text-white truncate">
-              {sandboxStatus?.dockerAvailable ? '容器隔离' : '子进程沙箱'}
+              {sandboxStatus?.dockerAvailable && sandboxStatus?.imageReady ? '容器隔离' : '子进程沙箱'}
             </div>
-            <div className="text-[11px] font-mono text-gray-text dark:text-white/50 truncate">
-              {sandboxStatus?.dockerImage || 'eclipse-temurin:21-jdk-alpine'}
+            <div className="text-[11px] font-mono text-gray-text dark:text-white/50 truncate" title={sandboxStatus?.message}>
+              {sandboxStatus?.dockerAvailable && !sandboxStatus?.imageReady
+                ? `请执行 docker pull ${sandboxStatus.dockerImage}`
+                : (sandboxStatus?.dockerImage || 'eclipse-temurin:21-jdk-alpine')}
             </div>
           </div>
 

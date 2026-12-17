@@ -15,6 +15,9 @@ import com.javastudysysm.agent.ai.trace.AgentTraceService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.memory.ChatMemory;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.AsyncTaskExecutor;
@@ -64,6 +67,7 @@ public class ChatOrchestrator {
     private final SkillLoader skillLoader;
     private final LearnerContextTools learnerContextTools;
     private final AgentTraceService agentTraceService;
+    private final ChatMemory chatMemory;
     @Qualifier("mvcTaskExecutor")
     private final AsyncTaskExecutor taskExecutor;
 
@@ -227,16 +231,19 @@ public class ChatOrchestrator {
         String coderSystemPrompt = skillLoader.getPrompt(skillCode);
         ModelRouter.ResolvedModel coderModel = modelRouter.resolve(AgentRole.CODER);
 
-        // === Round 1: Coder 生成初稿 ===
+        // === Round 1: Coder 生成初稿（只读历史记忆，不提前写入，避免被 Reviewer 打回的初稿污染 Redis 记忆） ===
+        List<Message> historyMessages = readMemoryQuietly(req.memoryId());
         safeEmit(sink, cancelled, AgentEvent.agentStart(
                 runId, conversationId, coderModel,
                 "第 1 轮：正在生成代码方案初稿（提交 Reviewer 审查后输出）...",
                 Map.of("round", 1, "codeMode", decision.safeCodeMode())
         ));
         long r1Start = System.currentTimeMillis();
-        ChatResponse r1Response = coderModel.chatClient().prompt()
-                .advisors(advisors -> advisors.param(ChatMemory.CONVERSATION_ID, req.memoryId()))
-                .system(coderSystemPrompt)
+        var r1PromptSpec = coderModel.taskClient().prompt().system(coderSystemPrompt);
+        if (!historyMessages.isEmpty()) {
+            r1PromptSpec = r1PromptSpec.messages(historyMessages);
+        }
+        ChatResponse r1Response = r1PromptSpec
                 .user(userPrompt)
                 .call()
                 .chatResponse();
@@ -289,8 +296,9 @@ public class ChatOrchestrator {
         ));
 
         if (review.isPassed()) {
-            // 审查通过：将已通过质量把关的初稿分片流式推送给前端
+            // 审查通过：将定稿统一写入对话记忆，并分片流式推送给前端
             finalContent.append(draft);
+            saveMemoryQuietly(req.memoryId(), req.question(), draft);
             emitTextInChunks(draft, runId, conversationId, AgentRole.CODER.code(), sink, cancelled);
             return;
         }
@@ -322,6 +330,8 @@ public class ChatOrchestrator {
         long r2Latency = Math.max(0L, System.currentTimeMillis() - r2Start);
         String revisedText = StringUtils.hasText(r2Outcome.text()) ? r2Outcome.text() : draft;
         finalContent.append(revisedText);
+        // 仅将最终修订定稿写入对话记忆，彻底避免第 1 轮缺陷代码污染后续多轮追问
+        saveMemoryQuietly(req.memoryId(), req.question(), revisedText);
 
         Map<String, Object> r2EndMeta = Map.of("round", 2, "revised", true, "codeMode", decision.safeCodeMode());
         agentTraceService.recordModelStep(
@@ -527,6 +537,30 @@ public class ChatOrchestrator {
         }
         String text = response.getResult().getOutput().getText();
         return text == null ? "" : text;
+    }
+
+    private List<Message> readMemoryQuietly(String memoryId) {
+        if (chatMemory == null || !StringUtils.hasText(memoryId)) {
+            return List.of();
+        }
+        try {
+            List<Message> messages = chatMemory.get(memoryId);
+            return messages == null ? List.of() : messages;
+        } catch (Exception ex) {
+            log.debug("读取对话记忆失败，memoryId={}：{}", memoryId, ex.getMessage());
+            return List.of();
+        }
+    }
+
+    private void saveMemoryQuietly(String memoryId, String question, String approvedAnswer) {
+        if (chatMemory == null || !StringUtils.hasText(memoryId) || !StringUtils.hasText(approvedAnswer)) {
+            return;
+        }
+        try {
+            chatMemory.add(memoryId, List.of(new UserMessage(question), new AssistantMessage(approvedAnswer)));
+        } catch (Exception ex) {
+            log.debug("写入对话记忆失败，memoryId={}：{}", memoryId, ex.getMessage());
+        }
     }
 
     private record StreamOutcome(String text, TokenUsage usage) {

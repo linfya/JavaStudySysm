@@ -13,9 +13,12 @@ import com.javastudysysm.agent.ai.prompt.SkillLoader;
 import com.javastudysysm.agent.ai.tools.LearnerContextTools;
 import com.javastudysysm.agent.ai.trace.AgentTraceService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
@@ -32,6 +35,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ChatOrchestratorTest {
@@ -76,9 +82,11 @@ class ChatOrchestratorTest {
         when(reviewerAgent.review(anyString(), anyString(), anyString(), anyInt()))
                 .thenReturn(new ReviewerAgent.ReviewOutcome(rejected, reviewerResolved, new TokenUsage(40, 25, 65), 210L, false));
 
+        ChatMemory chatMemory = Mockito.mock(ChatMemory.class);
+        when(chatMemory.get(anyString())).thenReturn(List.of());
         AsyncTaskExecutor executor = new SimpleAsyncTaskExecutor();
         ChatOrchestrator orchestrator = new ChatOrchestrator(
-                routerAgent, reviewerAgent, profilerAgent, modelRouter, skillLoader, tools, traceService, executor
+                routerAgent, reviewerAgent, profilerAgent, modelRouter, skillLoader, tools, traceService, chatMemory, executor
         );
 
         AtomicReference<String> persistedContent = new AtomicReference<>();
@@ -110,6 +118,13 @@ class ChatOrchestratorTest {
         assertThat(events).extracting(AgentEvent::provider)
                 .contains("dashscope", "deepseek", "zhipu");
         assertThat(persistedContent.get()).isEqualTo("修订版：已补齐 Objects.requireNonNull 检查");
+
+        // 验证 Redis 对话记忆只写入一次，且写入的是第 2 轮修订定稿而非第 1 轮被否决初稿
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Message>> memCaptor = ArgumentCaptor.forClass(List.class);
+        verify(chatMemory, times(1)).add(eq("mem:1:100"), memCaptor.capture());
+        assertThat(memCaptor.getValue()).hasSize(2);
+        assertThat(memCaptor.getValue().get(1).getText()).isEqualTo("修订版：已补齐 Objects.requireNonNull 检查");
     }
 
     @Test
@@ -147,8 +162,10 @@ class ChatOrchestratorTest {
         when(reviewerAgent.review(anyString(), anyString(), anyString(), anyInt()))
                 .thenReturn(new ReviewerAgent.ReviewOutcome(approved, reviewerResolved, TokenUsage.ZERO, 150L, false));
 
+        ChatMemory chatMemory = Mockito.mock(ChatMemory.class);
+        when(chatMemory.get(anyString())).thenReturn(List.of());
         ChatOrchestrator orchestrator = new ChatOrchestrator(
-                routerAgent, reviewerAgent, profilerAgent, modelRouter, skillLoader, tools, traceService, new SimpleAsyncTaskExecutor()
+                routerAgent, reviewerAgent, profilerAgent, modelRouter, skillLoader, tools, traceService, chatMemory, new SimpleAsyncTaskExecutor()
         );
 
         AtomicReference<String> persistedContent = new AtomicReference<>();

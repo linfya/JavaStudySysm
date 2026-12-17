@@ -30,6 +30,8 @@ class ModelRouterTest {
         assertThat(coder.model()).isEqualTo("deepseek-chat");
         assertThat(coder.fallbackUsed()).isFalse();
         assertThat(coder.chatModel()).isSameAs(deepSeekMock);
+        // 验证按角色缓存，重复解析返回同一实例
+        assertThat(router.resolve(AgentRole.CODER)).isSameAs(coder);
 
         ModelRouter.ResolvedModel tutor = router.resolve(AgentRole.TUTOR);
         assertThat(tutor.provider()).isEqualTo("dashscope");

@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 知识库 RAG 索引与混合检索服务。
@@ -34,6 +35,7 @@ public class KnowledgeRagService {
     private final KnowledgeChunker chunker;
     private final KnowledgeTopicMapper knowledgeTopicMapper;
     private final KnowledgeChunkMapper knowledgeChunkMapper;
+    private final AtomicBoolean reindexing = new AtomicBoolean(false);
 
     public RagStatus getStatus() {
         long totalTopics = safeCountTopics();
@@ -52,8 +54,26 @@ public class KnowledgeRagService {
 
     /**
      * 将平台知识库全部有效条目切片并写入 Redis Stack 向量库（同步记录到 knowledge_chunk）。
+     * 内置互斥锁，防止并发重复触发造成 Embedding 费用浪费与写冲突。
      */
     public ReindexResult reindexAllTopics() {
+        if (!reindexing.compareAndSet(false, true)) {
+            return new ReindexResult(
+                    (int) safeCountTopics(),
+                    (int) safeCountIndexedTopics(),
+                    (int) safeCountChunks(),
+                    vectorStoreHolder.isReady(),
+                    "向量索引同步正在进行中，请稍候再试"
+            );
+        }
+        try {
+            return doReindexAllTopics();
+        } finally {
+            reindexing.set(false);
+        }
+    }
+
+    private ReindexResult doReindexAllTopics() {
         List<KnowledgeTopicEntity> topics = knowledgeTopicMapper.findAllAvailable();
         Optional<VectorStore> storeOpt = vectorStoreHolder.getVectorStore();
 

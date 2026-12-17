@@ -98,6 +98,7 @@ export interface StudyPlan {
   generatedAt: string;
   status: string;
   currentPhaseNo: number;
+  runId?: string | null;
   phases: StudyPlanPhase[];
 }
 
@@ -181,6 +182,7 @@ export interface SandboxRunResult {
 export interface SandboxStatus {
   enabled: boolean;
   dockerAvailable: boolean;
+  imageReady: boolean;
   localFallbackAllowed: boolean;
   dockerImage: string;
   message: string;

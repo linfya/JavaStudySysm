@@ -18,6 +18,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 
 import java.util.List;
 
@@ -76,7 +77,8 @@ class StudyPlanGraphTest {
         ));
 
         StudyPlanGraph graph = new StudyPlanGraph(
-                modelRouter, traceService, masteryService, errorBookMapper, questionMapper, planMapper, objectMapper
+                modelRouter, traceService, masteryService, errorBookMapper, questionMapper, planMapper,
+                objectMapper, new SimpleAsyncTaskExecutor()
         );
 
         StudyPlanGraph.StudyPlanGraphOutput output = graph.execute(1L, "熟悉面向对象", "冲击 Java 后端实习", 4, "2-4 小时");

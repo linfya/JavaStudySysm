@@ -24,7 +24,8 @@
 ## 目录结构
 
 - `java/`：Spring Boot 3.5 + JDK 21 后端（MyBatis-Plus、MySQL、Redis Stack、Spring AI Alibaba）
-- `web/`：React 19 + TypeScript + Vite + Tailwind CSS 4 前端
+  - Redis 职责分层：Spring Data Redis（Lettuce）用于认证会话与接口限流；Redisson 用于 Spring AI 对话记忆（DB 1）；Jedis 用于 Redis Stack HNSW 向量索引（DB 0）。
+- `web/`：React 19 + TypeScript + Vite + Tailwind CSS 4 前端（路由懒加载分包）
 
 ## 快速启动
 

@@ -491,7 +491,7 @@ export default function Exercise() {
                   <span>{evaluation.summary}</span>
                   {evaluation.runId && (
                     <Link
-                      to="/agent/studio"
+                      to={`/agent/studio?runId=${encodeURIComponent(evaluation.runId)}`}
                       className="text-[12px] font-ui text-indigo-600 dark:text-indigo-300 hover:underline shrink-0"
                     >
                       查看 GradingGraph 追踪 →

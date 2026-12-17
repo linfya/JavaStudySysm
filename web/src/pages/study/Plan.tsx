@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowRightCircle, Calendar, CheckCircle2, Circle, Loader2, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowRightCircle, Calendar, CheckCircle2, Circle, Cpu, Loader2, Sparkles, Trash2 } from 'lucide-react';
 import { CustomSelect } from '@/components/CustomSelect';
 import {
   deleteStudyPlan,
@@ -377,12 +378,26 @@ export default function StudyPlan() {
                 <div className="shrink-0 flex flex-col gap-4 border-b border-black/5 dark:border-white/10 pb-5">
                   <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
                     <div>
-                      <h2 className="font-display font-bold text-[24px] text-black dark:text-white">{plan.title}</h2>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="font-display font-bold text-[24px] text-black dark:text-white">{plan.title}</h2>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-violet-500/12 border border-violet-500/20 px-2.5 py-0.5 text-[11px] font-ui text-violet-700 dark:text-violet-300">
+                          <Cpu className="w-3 h-3" />
+                          StateGraph 个性化编排
+                        </span>
+                      </div>
                       <p className="font-sans text-[14px] text-gray-text dark:text-white/60 mt-1">
                         预计周期：{plan.estimatedWeeks} 周 · 每日 {plan.dailyHoursLabel}
                       </p>
                       {plan.summary && (
                         <p className="font-sans text-[14px] text-gray-text dark:text-white/60 mt-2 break-words [overflow-wrap:anywhere]">{plan.summary}</p>
+                      )}
+                      {plan.runId && (
+                        <Link
+                          to={`/agent/studio?runId=${encodeURIComponent(plan.runId)}`}
+                          className="mt-2 inline-flex items-center gap-1.5 text-[12px] font-ui text-indigo-600 dark:text-indigo-300 hover:underline"
+                        >
+                          查看本次 StudyPlanGraph 执行轨迹（画像聚合 → 规划 → 校验）→
+                        </Link>
                       )}
                     </div>
 

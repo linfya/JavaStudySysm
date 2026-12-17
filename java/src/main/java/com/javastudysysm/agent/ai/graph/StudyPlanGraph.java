@@ -25,6 +25,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ResponseEntity;
 import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -65,6 +67,8 @@ public class StudyPlanGraph {
     private final ExerciseQuestionMapper exerciseQuestionMapper;
     private final StudyPlanMapper studyPlanMapper;
     private final ObjectMapper objectMapper;
+    @Qualifier("agentAsyncExecutor")
+    private final AsyncTaskExecutor agentAsyncExecutor;
 
     public StudyPlanGraphOutput execute(Long userId,
                                         String baseLevel,
@@ -123,15 +127,15 @@ public class StudyPlanGraph {
 
         StateGraph graph = new StateGraph("study-plan-graph", keyStrategyFactory);
 
-        // 节点 1：并行聚合三路学习者上下文（画像掌握度 + 未掌握错题 + 历史学习计划）
+        // 节点 1：并行聚合三路学习者上下文（使用独立 agentAsyncExecutor，避免阻塞公共 ForkJoinPool）
         graph.addNode("analyzeContext", AsyncNodeAction.node_async(state -> {
             long start = System.currentTimeMillis();
             CompletableFuture<String> profileFuture = CompletableFuture.supplyAsync(
-                    () -> safeBuildProfile(userId));
+                    () -> safeBuildProfile(userId), agentAsyncExecutor);
             CompletableFuture<String> errorFuture = CompletableFuture.supplyAsync(
-                    () -> safeBuildUnmasteredErrors(userId));
+                    () -> safeBuildUnmasteredErrors(userId), agentAsyncExecutor);
             CompletableFuture<String> historyFuture = CompletableFuture.supplyAsync(
-                    () -> safeBuildPlanHistory(userId));
+                    () -> safeBuildPlanHistory(userId), agentAsyncExecutor);
             CompletableFuture.allOf(profileFuture, errorFuture, historyFuture).join();
 
             String profileCtx = profileFuture.join();

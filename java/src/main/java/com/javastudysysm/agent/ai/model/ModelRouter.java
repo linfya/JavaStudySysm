@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /**
@@ -41,6 +42,7 @@ public class ModelRouter {
     private final AppProperties appProperties;
     private final ChatMemory chatMemory;
     private final Map<String, RegisteredProvider> activeProviders = new LinkedHashMap<>();
+    private final Map<AgentRole, ResolvedModel> resolvedCache = new ConcurrentHashMap<>();
 
     public ModelRouter(AiModelProperties properties, AppProperties appProperties, ChatMemory chatMemory) {
         this.properties = properties;
@@ -140,9 +142,13 @@ public class ModelRouter {
     }
 
     /**
-     * 按 Agent 角色解析实际使用的模型客户端。
+     * 按 Agent 角色解析实际使用的模型客户端（按角色缓存，避免每次请求重复构建 ChatClient）。
      */
     public ResolvedModel resolve(AgentRole role) {
+        return resolvedCache.computeIfAbsent(role, this::doResolve);
+    }
+
+    private ResolvedModel doResolve(AgentRole role) {
         AiModelProperties.RoleRouteConfig route = properties.getRoles() != null
                 ? properties.getRoles().get(role.code())
                 : null;

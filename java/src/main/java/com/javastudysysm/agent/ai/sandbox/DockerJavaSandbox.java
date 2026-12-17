@@ -51,23 +51,27 @@ public class DockerJavaSandbox {
     private final SandboxProperties properties;
 
     private volatile Boolean dockerAvailableCache;
+    private volatile Boolean imageReadyCache;
     private volatile long dockerCheckedAt;
 
     public SandboxStatus getStatus() {
         if (!properties.isEnabled()) {
-            return new SandboxStatus(false, false, properties.isAllowLocalFallback(),
+            return new SandboxStatus(false, false, false, properties.isAllowLocalFallback(),
                     properties.getImage(), "代码沙箱已通过配置关闭");
         }
         boolean dockerReady = isDockerAvailable();
+        boolean imageReady = dockerReady && isDockerImagePresent();
         String msg;
-        if (dockerReady) {
+        if (dockerReady && imageReady) {
             msg = "Docker 容器隔离沙箱就绪（" + properties.getImage() + "）";
+        } else if (dockerReady) {
+            msg = "Docker 已运行，但本地缺少镜像 " + properties.getImage() + "，请先执行 docker pull " + properties.getImage();
         } else if (properties.isAllowLocalFallback()) {
             msg = "Docker 守护进程未运行，当前使用受限本地 JDK 子进程沙箱";
         } else {
             msg = "Docker 守护进程不可用，沙箱已跳过";
         }
-        return new SandboxStatus(true, dockerReady, properties.isAllowLocalFallback(), properties.getImage(), msg);
+        return new SandboxStatus(true, dockerReady, imageReady, properties.isAllowLocalFallback(), properties.getImage(), msg);
     }
 
     public SandboxRunResult runJavaCode(String rawCode, String stdin) {
@@ -81,12 +85,15 @@ public class DockerJavaSandbox {
         String cleanedCode = stripPackageDeclaration(rawCode.trim());
         String mainClass = extractMainClassName(cleanedCode);
         boolean dockerReady = isDockerAvailable();
+        boolean useDocker = dockerReady && isDockerImagePresent();
 
-        if (!dockerReady && !properties.isAllowLocalFallback()) {
-            return SandboxRunResult.skipped("Docker 不可用且未开启本地降级");
+        if (!useDocker && !properties.isAllowLocalFallback()) {
+            return SandboxRunResult.skipped(dockerReady
+                    ? "本地缺少 Docker 镜像 " + properties.getImage() + "，请先执行 docker pull " + properties.getImage()
+                    : "Docker 不可用且未开启本地降级");
         }
 
-        if (!dockerReady) {
+        if (!useDocker) {
             String violation = detectForbiddenApi(cleanedCode);
             if (violation != null) {
                 return SandboxRunResult.blocked("安全拦截：本地沙箱禁止调用受限系统 API（" + violation + "）");
@@ -100,7 +107,7 @@ public class DockerJavaSandbox {
             Path sourceFile = workDir.resolve(mainClass + ".java");
             Files.writeString(sourceFile, cleanedCode, StandardCharsets.UTF_8);
 
-            if (dockerReady) {
+            if (useDocker) {
                 return executeInDocker(workDir, mainClass, stdin, startMs);
             }
             return executeInLocalProcess(workDir, mainClass, stdin, startMs);
@@ -108,7 +115,7 @@ public class DockerJavaSandbox {
             long latencyMs = Math.max(0L, System.currentTimeMillis() - startMs);
             log.warn("沙箱执行异常：{}", ex.getMessage());
             return new SandboxRunResult(false,
-                    dockerReady ? SandboxRunResult.MODE_DOCKER : SandboxRunResult.MODE_LOCAL_PROCESS,
+                    useDocker ? SandboxRunResult.MODE_DOCKER : SandboxRunResult.MODE_LOCAL_PROCESS,
                     false, false, false, -1, mainClass, "", ex.getMessage(), latencyMs,
                     "沙箱执行失败：" + ex.getMessage());
         } finally {
@@ -125,6 +132,9 @@ public class DockerJavaSandbox {
         List<String> command = List.of(
                 properties.getDockerBin(), "run", "--rm",
                 "--network", "none",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--tmpfs", "/tmp:rw,size=64m",
                 "--memory", properties.getMemoryLimit(),
                 "--cpus", properties.getCpuLimit(),
                 "--pids-limit", "64",
@@ -254,8 +264,31 @@ public class DockerJavaSandbox {
             available = false;
         }
         dockerAvailableCache = available;
+        imageReadyCache = available ? checkDockerImagePresent() : false;
         dockerCheckedAt = now;
         return available;
+    }
+
+    boolean isDockerImagePresent() {
+        if (imageReadyCache == null) {
+            isDockerAvailable();
+        }
+        return Boolean.TRUE.equals(imageReadyCache);
+    }
+
+    private boolean checkDockerImagePresent() {
+        try {
+            Process p = new ProcessBuilder(properties.getDockerBin(), "image", "inspect", properties.getImage())
+                    .redirectErrorStream(true)
+                    .start();
+            boolean ok = p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0;
+            if (!ok) {
+                p.destroyForcibly();
+            }
+            return ok;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     String extractMainClassName(String code) {
@@ -324,6 +357,7 @@ public class DockerJavaSandbox {
     public record SandboxStatus(
             boolean enabled,
             boolean dockerAvailable,
+            boolean imageReady,
             boolean localFallbackAllowed,
             String dockerImage,
             String message
